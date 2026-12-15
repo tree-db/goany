@@ -146,7 +146,12 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	if len(tokens) >= 2 {
 		rightNode = tokens[1]
 	}
+	leftNode = groupBitwiseOperand(node.Op, node.X, leftNode)
+	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
+	if node.Op == token.AND_NOT {
+		op = "&"
+	}
 
 	// String concatenation: left + &right
 	leftType := e.getExprGoType(node.X)
@@ -277,6 +282,9 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			Leaf(Identifier, castStr),
 			Leaf(RightParen, ")"),
 		)
+		if node.Op == token.AND_NOT {
+			rightCast = IRTree(UnaryExpression, KindExpr, Leaf(UnaryOperator, "!"), rightCast)
+		}
 		if !isComparison {
 			e.fs.AddTree(IRTree(BinaryExpression, KindExpr,
 				Leaf(LeftParen, "("),
@@ -303,6 +311,11 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			))
 		}
 		return
+	}
+
+	if node.Op == token.AND_NOT {
+		rightNode = IRTree(UnaryExpression, KindExpr,
+			Leaf(UnaryOperator, "!"), Leaf(LeftParen, "("), rightNode, Leaf(RightParen, ")"))
 	}
 
 	e.fs.AddTree(IRTree(BinaryExpression, KindExpr,

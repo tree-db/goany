@@ -144,3 +144,71 @@ func main() {
 		},
 	}, "cpp")
 }
+
+func TestNativeBitClear(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+
+const high uint32 = 0x80000000
+const lengthMask uint32 = 0x007fffff
+
+func encode(n uint32, sub uint8) uint32 {
+	n &^= ^lengthMask
+	out := n | uint32(sub & 127) << 23
+	if sub & 128 != 0 {
+		out |= high
+	}
+	return out
+}
+
+func index() int {
+	fmt.Println("index")
+	return 0
+}
+
+func mask() uint32 {
+	fmt.Println("mask")
+	return 7
+}
+
+func main() {
+	for i := 0; i < 256; i++ {
+		word := encode(0xffffffff, uint8(i))
+		if word & high != 0 {
+			fmt.Println(word)
+		}
+		fmt.Println(word &^ ^lengthMask)
+		fmt.Println((word >> 23) & 255)
+	}
+	values := []uint32{255, 8}
+	values[index()] &^= mask()
+	values[index()] &^= values[1]
+	fmt.Println(values[0])
+	low := uint8(255)
+	low &^= 128
+	fmt.Println(int(low &^ 3))
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust", "js")
+}
+
+func TestNativeJavaScriptRejectsWideBitClear(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, diagnostic string
+	}{
+		{"expression", "return x &^ y", "JavaScript &^ requires a fixed-width integer of 32 bits or fewer"},
+		{"assignment", "x &^= y; return x", "JavaScript &^= requires a fixed-width integer of 32 bits or fewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := "package main\nfunc clear(x, y uint64) uint64 { " + tc.body + " }\n" +
+				"func main() { clear(1099511627775, 4294967296) }\n"
+			cli, source, out := nativeSemanticsCLI(t, fixture)
+			cmd := exec.Command(cli, "--source="+source, "--output="+out, "--backend=js")
+			got, err := cmd.CombinedOutput()
+			want := regexp.MustCompile(`main\.go:2:[0-9]+: ` + regexp.QuoteMeta(tc.diagnostic))
+			if err == nil || !want.Match(got) {
+				t.Fatalf("expected positioned diagnostic %q, got %v\n%s", want, err, got)
+			}
+		})
+	}
+}

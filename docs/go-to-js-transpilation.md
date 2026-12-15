@@ -678,3 +678,12 @@ This provides a browser environment for graphics applications using the canvas A
 | Return multiple values           | Tuple of copies       | Array `[a, b]`                   |
 | Integer division                 | Truncates to int      | `| 0` for truncation             |
 | String indexing                  | Returns byte (number) | `.charCodeAt(i)` (number)        |
+
+### Integer bit clear
+
+The JavaScript backend supports `&^` and `&^=` on Go's 8-, 16-, and
+32-bit integer types, including named types with one of those underlying
+types. It preserves unsigned 32-bit results through the high bit and
+supports variable, field, and slice element targets for compound updates.
+Map element updates and wider runtime operands are reported at the Go
+operator position.

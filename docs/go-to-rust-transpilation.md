@@ -987,3 +987,10 @@ This prevents Rust "use of moved value" errors when a variable is consumed by a 
 | Assign variable                  | Copy                  | `.clone()` for non-Copy types    |
 | Range loop collection            | Iteration             | `.clone()` on collection         |
 | String literal                   | Value                 | `.to_string()`                   |
+
+### Integer bit clear
+
+Go's `x &^ y` becomes `x & !y`. Compound `&^=` supports integer variables
+and direct slice or array elements, with the index evaluated before the
+right-hand side. Other compound targets are reported at the Go operator
+position.

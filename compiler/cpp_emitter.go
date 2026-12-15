@@ -694,7 +694,14 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	if len(tokens) >= 2 {
 		rightNode = tokens[1]
 	}
+	leftNode = groupBitwiseOperand(node.Op, node.X, leftNode)
+	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
+	if node.Op == token.AND_NOT {
+		op = "&"
+		rightNode = IRTree(UnaryExpression, KindExpr,
+			Leaf(UnaryOperator, "~"), Leaf(LeftParen, "("), rightNode, Leaf(RightParen, ")"))
+	}
 	e.fs.AddTree(IRTree(BinaryExpression, KindExpr,
 		leftNode,
 		Leaf(WhiteSpace, " "),
@@ -2278,6 +2285,24 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				return
 			}
 		}
+	}
+
+	if node.Tok == token.AND_NOT_ASSIGN {
+		if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= map targets are unsupported")
+		}
+		// Bind the target before running the RHS thunk. C++ built-in compound
+		// assignment evaluates the RHS before the target.
+		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+			Leaf(WhiteSpace, ind),
+			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { goany_target &= ~goany_rhs(); })("),
+			tokens[0],
+			Leaf(Identifier, ", [&]() { return "),
+			tokens[1],
+			Leaf(Identifier, "; });"),
+			Leaf(NewLine, "\n"),
+		))
+		return
 	}
 
 	tokStr := node.Tok.String()

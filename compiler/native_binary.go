@@ -1,0 +1,61 @@
+package compiler
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"log"
+
+	"golang.org/x/tools/go/packages"
+)
+
+// The target languages disagree with Go about the precedence of bitwise
+// operators. Group bitwise operands as they appear in the Go syntax tree.
+func groupBitwiseOperand(parent token.Token, child ast.Expr, emitted IRNode) IRNode {
+	if binary, ok := child.(*ast.BinaryExpr); ok &&
+		(isBitwiseOperator(parent) || isBitwiseOperator(binary.Op)) &&
+		parent != binary.Op {
+		return IRTree(ParenExpression, KindExpr, Leaf(LeftParen, "("), emitted, Leaf(RightParen, ")"))
+	}
+	return emitted
+}
+
+func isBitwiseOperator(op token.Token) bool {
+	switch op {
+	case token.AND, token.OR, token.XOR, token.AND_NOT, token.SHL, token.SHR:
+		return true
+	}
+	return false
+}
+
+// A map target needs a hash-map read, update, and writeback. The backends'
+// ordinary map-assignment paths only perform the write.
+func nativeCompoundMapTarget(expr ast.Expr, exprType func(ast.Expr) types.Type) bool {
+	switch target := ast.Unparen(expr).(type) {
+	case *ast.IndexExpr:
+		if t := exprType(target.X); t != nil {
+			if _, ok := t.Underlying().(*types.Map); ok {
+				return true
+			}
+		}
+		return nativeCompoundMapTarget(target.X, exprType)
+	case *ast.SelectorExpr:
+		return nativeCompoundMapTarget(target.X, exprType)
+	}
+	return false
+}
+
+func unsupportedNativeOperator(pkg *packages.Package, pos token.Pos, message string) {
+	if pkg != nil && pkg.Fset != nil {
+		log.Fatalf("%s: %s", pkg.Fset.Position(pos), message)
+	}
+	log.Fatal(message)
+}
+
+// Both JS and Rust preserve wrapper nodes while collecting assignment targets.
+func unparenNativeTarget(target IRNode) IRNode {
+	for target.Type == ParenExpression && len(target.Children) == 3 {
+		target = target.Children[1]
+	}
+	return target
+}

@@ -84,7 +84,8 @@ func (e *RustEmitter) PreVisitAssignStmtLhsExpr(node ast.Expr, index int, indent
 
 func (e *RustEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent int) {
 	e.inAssignLhs = false
-	lhsCode := e.fs.CollectText(string(PreVisitAssignStmtLhsExpr))
+	lhsNode := collectToNode(e.fs.CollectForest(string(PreVisitAssignStmtLhsExpr)))
+	lhsCode := lhsNode.Serialize()
 
 	if indexExpr, ok := node.(*ast.IndexExpr); ok {
 		if e.isMapTypeExpr(indexExpr.X) {
@@ -94,11 +95,15 @@ func (e *RustEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, inden
 			return
 		}
 	}
-	e.fs.AddLeaf(lhsCode, KindExpr, nil)
+	e.fs.AddTree(lhsNode)
 }
 
 func (e *RustEmitter) PostVisitAssignStmtLhs(node *ast.AssignStmt, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitAssignStmtLhs))
+	if node.Tok == token.AND_NOT_ASSIGN && len(tokens) == 1 {
+		e.fs.AddTree(tokens[0])
+		return
+	}
 	var lhsExprs []string
 	for _, t := range tokens {
 		if t.Serialize() != "" {
@@ -177,6 +182,11 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				return
 			}
 		}
+	}
+
+	if node.Tok == token.AND_NOT_ASSIGN {
+		e.emitBitClearAssign(node, tokens[0], tokens[1], ind)
+		return
 	}
 
 	tokStr := node.Tok.String()
@@ -714,6 +724,42 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			e.fs.AddTree(assignNode)
 		}
 	}
+}
+
+func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, ind string) {
+	if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
+		unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= map targets are unsupported")
+	}
+	target := ast.Unparen(node.Lhs[0])
+	if index, ok := target.(*ast.IndexExpr); ok {
+		if _, ok := ast.Unparen(index.X).(*ast.Ident); !ok {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= requires a direct slice or array variable for indexed targets")
+		}
+		lhs = unparenNativeTarget(lhs)
+		if lhs.Type != IndexExpression || len(lhs.Children) < 3 {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= indexed assignment target is unsupported")
+		}
+		// Match scrutinee operands evaluate left to right, before names are
+		// bound. Delay the mutable index access until RHS evaluation ends.
+		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+			Leaf(WhiteSpace, ind),
+			Leaf(Identifier, "match ("),
+			lhs.Children[2],
+			Leaf(Identifier, ", "),
+			rhs,
+			Leaf(Identifier, ") { (__goany_index, __goany_rhs) => "),
+			lhs.Children[0],
+			Leaf(Identifier, "[__goany_index as usize] &= !__goany_rhs };"),
+			Leaf(NewLine, "\n"),
+		))
+		return
+	}
+	if _, ok := target.(*ast.Ident); !ok {
+		unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= requires an integer variable or direct slice or array element")
+	}
+	e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+		Leaf(WhiteSpace, ind), lhs, Leaf(Assignment, " &= !("), rhs,
+		Leaf(Identifier, ");"), Leaf(NewLine, "\n")))
 }
 
 // ============================================================

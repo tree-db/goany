@@ -689,3 +689,9 @@ auto val = std::any_cast<int>(std::any(x));
 | Pass to `append()`               | Ownership transfer    | Reference parameter (`&`)        |
 | Return struct in tuple           | Copy                  | `std::make_tuple(c, ...)`        |
 | With `--optimize-moves`          | -                     | `std::move()` where safe         |
+
+### Integer bit clear
+
+Go's `x &^ y` becomes `x & ~(y)` with Go's grouping. Compound `&^=`
+selects its target once before evaluating the right-hand side. Map element
+targets are reported at the Go operator position.

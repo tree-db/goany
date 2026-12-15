@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	goanyrt "goany/runtime"
@@ -703,7 +704,28 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		right = tokens[1].Serialize()
 		rightNode = tokens[1]
 	}
+	leftNode = groupBitwiseOperand(node.Op, node.X, leftNode)
+	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
+	left, right = leftNode.Serialize(), rightNode.Serialize()
 	op := node.Op.String()
+	if isBitwiseOperator(node.Op) {
+		kind := jsBasicKind(e.getExprGoType(node))
+		if node.Op == token.AND_NOT && !jsFixedWidthInteger(kind) {
+			// Constant bit clears can be emitted exactly within JS's safe integer range.
+			if e.pkg != nil && e.pkg.TypesInfo != nil {
+				if value := e.pkg.TypesInfo.Types[node].Value; value != nil {
+					if number, err := strconv.ParseInt(value.ExactString(), 10, 64); err == nil &&
+						number >= -(1<<53)+1 && number <= (1<<53)-1 {
+						e.fs.AddLeaf(value.ExactString(), TagLiteral, nil)
+						return
+					}
+				}
+			}
+			unsupportedNativeOperator(e.pkg, node.OpPos, "JavaScript &^ requires a fixed-width integer of 32 bits or fewer")
+		}
+		e.fs.AddLeaf(jsBitwiseExpr(left, right, op, kind), KindExpr, nil)
+		return
+	}
 
 	// Check for integer division
 	if op == "/" {
@@ -735,6 +757,65 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		Leaf(WhiteSpace, " "),
 		rightNode,
 	))
+}
+
+func jsBasicKind(t types.Type) types.BasicKind {
+	if t != nil {
+		if basic, ok := t.Underlying().(*types.Basic); ok {
+			return basic.Kind()
+		}
+	}
+	return types.Invalid
+}
+
+func jsFixedWidthInteger(kind types.BasicKind) bool {
+	switch kind {
+	case types.Int8, types.Int16, types.Int32, types.Uint8, types.Uint16, types.Uint32:
+		return true
+	}
+	return false
+}
+
+func jsNormalizeInteger(value string, kind types.BasicKind) string {
+	switch kind {
+	case types.Int8:
+		return "((" + value + ") << 24 >> 24)"
+	case types.Int16:
+		return "((" + value + ") << 16 >> 16)"
+	case types.Int32:
+		return "((" + value + ") | 0)"
+	case types.Uint8:
+		return "((" + value + ") & 255)"
+	case types.Uint16:
+		return "((" + value + ") & 65535)"
+	case types.Uint32:
+		return "((" + value + ") >>> 0)"
+	}
+	return "(" + value + ")"
+}
+
+func jsBitwiseExpr(left, right, op string, kind types.BasicKind) string {
+	if op == "&^" {
+		return jsNormalizeInteger(left+" & ~("+right+")", kind)
+	}
+	goShift := op == "<<" || op == ">>"
+	if op == ">>" && (kind == types.Uint8 || kind == types.Uint16 || kind == types.Uint32) {
+		op = ">>>"
+	}
+	if goShift && jsFixedWidthInteger(kind) {
+		// JavaScript masks shift counts modulo 32. Go shifts all bits out
+		// when the count is large and rejects negative counts.
+		if _, err := strconv.ParseUint(right, 0, 5); err != nil {
+			large := "0"
+			if op == ">>" {
+				large = "$value >> 31"
+			}
+			return jsNormalizeInteger(
+				"(($value, $shift) => { if ($shift < 0) throw new Error('negative shift count'); return $shift >= 32 ? "+
+					large+" : $value "+op+" $shift; })("+left+", "+right+")", kind)
+		}
+	}
+	return jsNormalizeInteger(left+" "+op+" "+right, kind)
 }
 
 // ============================================================
@@ -995,7 +1076,7 @@ func (e *JSEmitter) PostVisitSelectorExpr(node *ast.SelectorExpr, indent int) {
 		// Package selector like fmt is suppressed
 		e.fs.AddTree(IRTree(SelectorExpression, KindExpr, Leaf(Identifier, loweredSel)))
 	} else {
-		e.fs.AddTree(IRTree(SelectorExpression, KindExpr, Leaf(Identifier, loweredX+"."+loweredSel)))
+		e.fs.AddTree(IRTree(SelectorExpression, KindExpr, Leaf(Identifier, loweredX), Leaf(Dot, "."), Leaf(Identifier, loweredSel)))
 	}
 }
 
@@ -1077,8 +1158,9 @@ func (e *JSEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitUnaryExpr))
 	xNode := collectToNode(tokens)
 	op := node.Op.String()
-	if op == "^" {
-		op = "~" // JS uses ~ for bitwise complement
+	if node.Op == token.XOR {
+		e.fs.AddLeaf(jsNormalizeInteger("~("+xNode.Serialize()+")", jsBasicKind(e.getExprGoType(node))), KindExpr, nil)
+		return
 	}
 	e.fs.AddTree(IRTree(UnaryExpression, KindExpr,
 		Leaf(UnaryOperator, op),
@@ -1646,7 +1728,8 @@ func (e *JSEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 }
 
 func (e *JSEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent int) {
-	lhsCode := e.fs.CollectText(string(PreVisitAssignStmtLhsExpr))
+	lhsNode := collectToNode(e.fs.CollectForest(string(PreVisitAssignStmtLhsExpr)))
+	lhsCode := lhsNode.Serialize()
 
 	// Detect map assignment: if lhs is m[k] on a map type
 	if indexExpr, ok := node.(*ast.IndexExpr); ok {
@@ -1658,11 +1741,15 @@ func (e *JSEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent 
 			return
 		}
 	}
-	e.fs.AddLeaf(lhsCode, KindExpr, nil)
+	e.fs.AddTree(lhsNode)
 }
 
 func (e *JSEmitter) PostVisitAssignStmtLhs(node *ast.AssignStmt, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitAssignStmtLhs))
+	if len(tokens) == 1 {
+		e.fs.AddTree(tokens[0])
+		return
+	}
 	var lhsExprs []string
 	for _, t := range tokens {
 		s := t.Serialize()
@@ -1736,6 +1823,18 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	}
 
 	tokStr := node.Tok.String()
+	if op, ok := jsBitwiseAssignOp(node.Tok); ok {
+		kind := jsBasicKind(e.getExprGoType(node.Lhs[0]))
+		if node.Tok == token.AND_NOT_ASSIGN && !jsFixedWidthInteger(kind) {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript &^= requires a fixed-width integer of 32 bits or fewer")
+		}
+		if jsFixedWidthInteger(kind) {
+			e.emitJSCompoundAssign(node, tokens[0], ind, func(value string) string {
+				return jsBitwiseExpr(value, rhsStr, op, kind)
+			})
+			return
+		}
+	}
 
 	// Map assignment: m[k] = v → hmap.hashMapSet(m, k, v)
 	if e.mapAssignVar != "" && e.mapAssignKey != "" {
@@ -2048,6 +2147,40 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			Leaf(NewLine, "\n"),
 		))
 	}
+}
+
+func jsBitwiseAssignOp(op token.Token) (string, bool) {
+	switch op {
+	case token.AND_ASSIGN, token.OR_ASSIGN, token.XOR_ASSIGN, token.AND_NOT_ASSIGN,
+		token.SHL_ASSIGN, token.SHR_ASSIGN:
+		return strings.TrimSuffix(op.String(), "="), true
+	}
+	return "", false
+}
+
+func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind string, value func(string) string) {
+	if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
+		unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript "+node.Tok.String()+" map targets are unsupported")
+	}
+	lhs = unparenNativeTarget(lhs)
+	var assignment string
+	switch ast.Unparen(node.Lhs[0]).(type) {
+	case *ast.Ident:
+		target := lhs.Serialize()
+		assignment = target + " = " + value(target)
+	case *ast.IndexExpr:
+		target := "$base[$index]"
+		assignment = "(($base, $index) => { " + target + " = " + value(target) + "; })(" +
+			lhs.Children[0].Serialize() + ", " + lhs.Children[2].Serialize() + ")"
+	case *ast.SelectorExpr:
+		target := "$base." + lhs.Children[2].Serialize()
+		assignment = "(($base) => { " + target + " = " + value(target) + "; })(" +
+			lhs.Children[0].Serialize() + ")"
+	default:
+		unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript "+node.Tok.String()+" assignment target is unsupported")
+	}
+	e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+		Leaf(WhiteSpace, ind), Leaf(Identifier, assignment), Leaf(Semicolon, ";"), Leaf(NewLine, "\n")))
 }
 
 // ============================================================
