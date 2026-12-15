@@ -335,6 +335,19 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhs ast.Expr, 
 	return sb.String()
 }
 
+// An unsuffixed literal in Rc<dyn Any> would default to i32 or f64.
+// Give the expression its checked element type before erasing it.
+func (e *RustEmitter) typedMapValue(elem types.Type, code string) string {
+	if b, ok := elem.Underlying().(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsFloat) != 0 {
+		name := getRustValueTypeCast(b)
+		if b.Kind() == types.Uint {
+			name = "u32"
+		}
+		return "{ let value: " + name + " = " + code + "; value }"
+	}
+	return code
+}
+
 // emitMapAssign generates code for all map assignment patterns.
 // Handles: simple m[k]=v, nested map-of-maps m[k1][k2]=v, and mixed chains like map[k][sliceIdx][k2]=v.
 func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind string) string {
@@ -349,6 +362,7 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 	if !ok {
 		unsupportedNativeOperator(e.pkg, outerIdxExpr.Pos(), "Rust map assignment requires a map target")
 	}
+	rhsStr = e.typedMapValue(mapUnderlying.Elem(), rhsStr)
 	keyCast := getRustKeyCast(mapUnderlying.Key())
 	keyIsStr := isRustStringKey(mapUnderlying.Key())
 	var keyExpr string

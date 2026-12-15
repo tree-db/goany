@@ -33,6 +33,7 @@ type JSEmitter struct {
 	pkg             *packages.Package
 	currentPackage  string
 	inNamespace     bool
+	isolateGlobals  bool
 	indent          int
 	numFuncResults  int
 	rangeVarCounter int
@@ -380,6 +381,7 @@ const graphics = {
 func (e *JSEmitter) PreVisitProgram(indent int) {
 	e.fs = e.GetForestBuilder()
 
+	e.isolateGlobals = false
 	// Write JS header with runtime helpers
 	e.fs.AddTree(IRNode{Type: Preamble, Kind: KindDecl, Content: `// Generated JavaScript code
 "use strict";
@@ -500,6 +502,9 @@ func (e *JSEmitter) PostVisitProgram(indent int) {
 	// Add main() call trailer as IR node
 	e.fs.AddTree(IRNode{Type: Preamble, Kind: KindDecl, Content: "\n// Run main\nmain();\n"})
 
+	if e.isolateGlobals {
+		e.fs.AddTree(IRNode{Type: Preamble, Kind: KindDecl, Content: "\n})();\n"})
+	}
 	// Reduce everything from program marker
 	tokens := e.fs.CollectForest(string(PreVisitProgram))
 	root := IRNode{Type: ScopeNode, Kind: KindDecl, Children: tokens}
@@ -585,6 +590,12 @@ func (e *JSEmitter) replaceStructKeyFunctions() {
 func (e *JSEmitter) PreVisitPackage(pkg *packages.Package, indent int) {
 	e.pkg = pkg
 	e.currentPackage = pkg.Name
+	// Bindings in Go source must not participate in globalThis lookup by
+	// the preceding runtime, even during the temporal dead zone of a const.
+	if !e.isolateGlobals && (pkg.Name == "globalThis" || (pkg.Name == "main" && pkg.Types != nil && pkg.Types.Scope().Lookup("globalThis") != nil)) {
+		e.fs.AddTree(IRNode{Type: Preamble, Kind: KindDecl, Content: "\n(() => {\n"})
+		e.isolateGlobals = true
+	}
 	if pkg.Name != "main" {
 		e.inNamespace = true
 		// Write namespace opener directly - structs will be written before it

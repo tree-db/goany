@@ -329,6 +329,8 @@ func main() {
 	fmt.Println(x)
 	n = 64
 	fmt.Println(x &^ (1 << n))
+	fmt.Println(x >> (1 << 40))
+	fmt.Println(x &^ (x << (1 << 40)))
 	var neg int64 = -1
 	fmt.Println(neg >> n)
 }
@@ -457,6 +459,7 @@ func TestNativeJavaScriptFloat32(t *testing.T) {
 
 import "fmt"
 
+const globalThis = 2
 type sample float32
 
 func accumulate32(values []float32, weights []float32) float32 {
@@ -486,6 +489,7 @@ func main() {
 	var y0 float32 = 16777216
 	y0 += -16777217
 	fmt.Println(int(y0))
+	fmt.Println(globalThis)
 	Math := float32(1)
 	Math += 2
 	fmt.Println(int(Math))
@@ -597,6 +601,14 @@ func main() {
 	masks := make(map[string]map[string]uint32)
 	masks["a"] = make(map[string]uint32)
 	mask := func() uint32 { return 1 }
+	masks["a"]["literal"] = 7
+	fmt.Println(masks["a"]["literal"])
+	num, foundNum := masks["a"]["literal"]
+	fmt.Println(num)
+	fmt.Println(foundNum)
+	simple := make(map[string]uint32)
+	simple["literal"] = 7
+	fmt.Println(simple["literal"])
 	masks["a"]["b"] = mask()
 	bits, present := masks["a"]["b"]
 	fmt.Println(bits)
