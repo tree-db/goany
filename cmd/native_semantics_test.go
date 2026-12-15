@@ -517,8 +517,12 @@ func main() {
 	fmt.Println(accumulate32([]float32{16777216, 1, -16777216}, []float32{1, 1, 1}))
 	fmt.Println(accumulate64([]float64{16777216, 1, -16777216}, []float64{1, 1, 1}))
 	fmt.Println(accumulate32([]float32{}, []float32{}))
-	// 4097 squared rounds down by one before cancellation.
-	fmt.Println(accumulate32([]float32{-16785408, 4097}, []float32{1, 4097}))
+	// Without the explicit conversion Go can fuse the multiplication
+	// and addition on arm64. Test separate rounding on every architecture.
+	var factor float32 = 4097
+	var sum32 float32 = -16785408
+	sum32 += float32(factor * factor)
+	fmt.Println(sum32)
 
 	const negative float32 = -2
 	fmt.Println(int(-negative))
