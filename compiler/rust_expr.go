@@ -1100,42 +1100,20 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 				return
 			}
 		}
+		index := IRTree(Identifier, KindExpr,
+			Leaf(LeftParen, "("), idxNode, Leaf(RightParen, ")"), Leaf(Identifier, " as usize"))
+		children := []IRNode{xNode, Leaf(LeftBracket, "["), index, Leaf(RightBracket, "]")}
+
 		// Add .clone() for non-Copy element types (but NOT on LHS of assignment)
 		elemType := e.getExprGoType(node)
 		if elemType != nil && !isCopyType(elemType) && !e.inAssignLhs {
-			e.fs.AddTree(IRTree(IndexExpression, KindExpr,
-				xNode,
-				Leaf(LeftBracket, "["),
-				Leaf(LeftParen, "("),
-				idxNode,
-				Leaf(RightParen, ")"),
-				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "as"),
-				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "usize"),
-				Leaf(RightBracket, "]"),
-				Leaf(Dot, "."),
-				Leaf(Identifier, "clone"),
-				Leaf(LeftParen, "("),
-				Leaf(RightParen, ")"),
-			))
+			children = append(children, Leaf(Dot, "."), Leaf(Identifier, "clone"),
+				Leaf(LeftParen, "("), Leaf(RightParen, ")"))
 			if e.callExprArgDepth > 0 {
 				e.Opt.argAlreadyCloned = true
 			}
-		} else {
-			e.fs.AddTree(IRTree(IndexExpression, KindExpr,
-				xNode,
-				Leaf(LeftBracket, "["),
-				Leaf(LeftParen, "("),
-				idxNode,
-				Leaf(RightParen, ")"),
-				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "as"),
-				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "usize"),
-				Leaf(RightBracket, "]"),
-			))
 		}
+		e.fs.AddTree(IRTree(IndexExpression, KindExpr, children...))
 	}
 }
 

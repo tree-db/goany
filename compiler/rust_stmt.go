@@ -736,7 +736,8 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 			unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= requires a direct slice or array variable for indexed targets")
 		}
 		lhs = unparenNativeTarget(lhs)
-		if lhs.Type != IndexExpression || len(lhs.Children) < 3 {
+		if lhs.Type != IndexExpression || len(lhs.Children) != 4 ||
+			lhs.Children[1].Type != LeftBracket || lhs.Children[3].Type != RightBracket {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= indexed assignment target is unsupported")
 		}
 		// Match scrutinee operands evaluate left to right, before names are
@@ -749,7 +750,7 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 			rhs,
 			Leaf(Identifier, ") { (__goany_index, __goany_rhs) => "),
 			lhs.Children[0],
-			Leaf(Identifier, "[__goany_index as usize] &= !__goany_rhs };"),
+			Leaf(Identifier, "[__goany_index] &= !__goany_rhs };"),
 			Leaf(NewLine, "\n"),
 		))
 		return

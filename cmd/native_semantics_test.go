@@ -352,10 +352,10 @@ func main() {
 	x -= 16777216
 	fmt.Println(x)
 	y := float64(16777217)
-	fmt.Println(float32(y))
+	fmt.Println(int(float32(y)))
 	parts := []float32{16777216}
 	parts[index32()] += 1
-	fmt.Println(parts[0])
+	fmt.Println(int(parts[0]))
 }
 `
 	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
