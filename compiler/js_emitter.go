@@ -613,7 +613,11 @@ func (e *JSEmitter) jsFloat32Constant(node ast.Expr) (string, bool) {
 		return "", false
 	}
 	rounded, _ := constant.Float32Val(value.Value)
-	return strconv.FormatFloat(float64(rounded), 'g', -1, 64), true
+	literal := strconv.FormatFloat(float64(rounded), 'g', -1, 64)
+	if strings.HasPrefix(literal, "-") {
+		literal = "(" + literal + ")"
+	}
+	return literal, true
 }
 
 func (e *JSEmitter) PreVisitBasicLit(node *ast.BasicLit, indent int) {
@@ -757,6 +761,14 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 				}
 			}
 			unsupportedNativeOperator(e.pkg, node.OpPos, "JavaScript &^ requires a fixed-width integer of 32 bits or fewer")
+		}
+		if jsFixedWidthInteger(kind) {
+			if v, ok := exactInteger(e.pkg, node.X); ok {
+				left = v
+			}
+			if v, ok := exactInteger(e.pkg, node.Y); ok {
+				right = v
+			}
 		}
 		e.fs.AddLeaf(jsBitwiseExpr(left, right, op, kind), KindExpr, nil)
 		return
@@ -1891,6 +1903,9 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript &^= requires a fixed-width integer of 32 bits or fewer")
 		}
 		if jsFixedWidthInteger(kind) {
+			if v, ok := exactInteger(e.pkg, node.Rhs[0]); ok {
+				rhsStr = v
+			}
 			e.emitJSCompoundAssign(node, tokens[0], ind, rhsStr, func(value, rhsStr string) string {
 				return jsBitwiseExpr(value, rhsStr, op, kind)
 			})

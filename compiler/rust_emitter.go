@@ -375,6 +375,7 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 
 	// Build the intermediate index chain between root and the final map assign
 	// For chain[rootMapIdx+1 .. len(chain)-1], apply indices to tempVar
+	var writeBack []string
 	indexPrefix := tempVar
 	for i := rootMapIdx + 1; i < len(chain)-1; i++ {
 		idx := chain[i]
@@ -398,6 +399,7 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 					intermMapRef := indexPrefix + ".clone()"
 					sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<%s>().unwrap().clone();\n",
 						ind, innerTemp, intermMapRef, intermKeyExpr, intermValType))
+					writeBack = append(writeBack, fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s));\n", ind, indexPrefix, indexPrefix, intermKeyExpr, innerTemp))
 					indexPrefix = innerTemp
 				}
 			}
@@ -414,7 +416,9 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 
 	// Write back: propagate temp vars to root
 	// We need to write back all intermediate temps and finally the root
-	// For now, just write back the root
+	for i := len(writeBack) - 1; i >= 0; i-- {
+		sb.WriteString(writeBack[i])
+	}
 	sb.WriteString(fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s));\n",
 		ind, rootMapName, rootMapName, rootKeyExpr, tempVar))
 

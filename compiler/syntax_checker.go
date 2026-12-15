@@ -90,7 +90,14 @@ func (sc *SyntaxChecker) PreVisitFuncDecl(fn *ast.FuncDecl, indent int) {
 // cannot supply the callee's pool or unpack the extra return value.
 func (sc *SyntaxChecker) PreVisitCallExpr(call *ast.CallExpr, indent int) {
 	var id *ast.Ident
-	switch f := ast.Unparen(call.Fun).(type) {
+	callee := ast.Unparen(call.Fun)
+	switch f := callee.(type) {
+	case *ast.IndexExpr:
+		callee = ast.Unparen(f.X)
+	case *ast.IndexListExpr:
+		callee = ast.Unparen(f.X)
+	}
+	switch f := callee.(type) {
 	case *ast.Ident:
 		id = f
 	case *ast.SelectorExpr:
@@ -103,10 +110,19 @@ func (sc *SyntaxChecker) PreVisitCallExpr(call *ast.CallExpr, indent int) {
 		return
 	}
 	dep := sc.pkg.Imports[fn.Pkg().Path()]
+	if dep == nil {
+		// A method can belong to a package reached only through its receiver.
+		packages.Visit([]*packages.Package{sc.pkg}, func(p *packages.Package) bool {
+			if p.Types == fn.Pkg() {
+				dep = p
+			}
+			return dep == nil
+		}, nil)
+	}
 	if dep == nil || dep.Module == nil || strings.HasPrefix(dep.Module.Path, "runtime/") {
 		return
 	}
-	sig, ok := fn.Type().(*types.Signature)
+	sig, ok := sc.pkg.TypesInfo.TypeOf(call.Fun).(*types.Signature)
 	if !ok {
 		return
 	}
