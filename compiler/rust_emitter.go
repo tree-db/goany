@@ -75,19 +75,20 @@ type RustEmitter struct {
 	ifBodyNodes []IRNode
 	ifElseNodes []IRNode
 	// Rust-specific
-	forwardDecl        bool
-	nestedMapCounter   int
-	typeAliasMap       map[string]string
-	aliases            map[string]Alias
-	currentAliasName   string
-	funcReturnType     types.Type
-	savedFuncRetTypes  []types.Type // stack for nested closures
-	rangeVarCounter    int
-	callExprArgDepth   int                     // >0 when inside a call expression argument
-	compositeLitDepth  int                     // >0 when inside a composite literal (struct/slice init)
-	localClosureBodies map[types.Object]string // source declaration to complete typed closure
-	outputPath         string
-	outputs            []OutputEntry
+	forwardDecl          bool
+	nestedMapCounter     int
+	typeAliasMap         map[string]string
+	aliases              map[string]Alias
+	currentAliasName     string
+	funcReturnType       types.Type
+	savedFuncRetTypes    []types.Type // stack for nested closures
+	rangeVarCounter      int
+	callExprArgDepth     int // >0 when inside a call expression argument
+	compositeLitDepth    int // >0 when inside a composite literal (struct/slice init)
+	localClosureCaptures map[types.Object]map[types.Object]bool
+	localClosureBodies   map[types.Object]string // source declaration to complete typed closure
+	outputPath           string
+	outputs              []OutputEntry
 }
 
 func (e *RustEmitter) SetFile(file *os.File) { e.file = file }

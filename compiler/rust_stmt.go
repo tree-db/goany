@@ -2259,7 +2259,15 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 		if id, ok := n.(*ast.Ident); ok {
 			obj := info.Uses[id]
 			if obj != nil && obj.Parent() != nil && (obj.Pos() < lit.Pos() || obj.Pos() > lit.End()) {
-				captures[obj] = true
+				// Expanding an earlier closure embeds all of its free names
+				// here, including captures of further expanded closures.
+				if nested, ok := e.localClosureCaptures[obj]; ok {
+					for outer := range nested {
+						captures[outer] = true
+					}
+				} else {
+					captures[obj] = true
+				}
 			}
 		}
 		return true
@@ -2274,16 +2282,15 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 			return false
 		}
 		for capture := range captures {
-			// A previously expanded closure may refer to additional names.
-			// Keep this closure at its declaration site in that case.
-			if _, inlined := e.localClosureBodies[capture]; inlined {
-				return false
-			}
 			_, bound := scope.LookupParent(capture.Name(), use.Pos())
 			if bound != capture {
 				return false
 			}
 		}
 	}
+	if e.localClosureCaptures == nil {
+		e.localClosureCaptures = make(map[types.Object]map[types.Object]bool)
+	}
+	e.localClosureCaptures[info.Defs[name]] = captures
 	return true
 }

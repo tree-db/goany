@@ -222,6 +222,10 @@ const negative = -1 &^ 1
 type item struct{X int}
 func signal(n int) uint32 {fmt.Println(n);return uint32(n)}
 func main() {
+    small := uint8(1)
+    fmt.Println(small << 1)
+    fmt.Println(uint8(255) &^ small)
+    fmt.Println(int8(-4) >> small)
     items:=[]item{{X:7}}
     fmt.Println(items[0].X)
     fmt.Println(signal(7) &^ signal(2))
@@ -620,6 +624,13 @@ func TestNativeRustTransitiveCapture(t *testing.T) {
 	const fixture = `package main
 import "fmt"
 func main() {
+	count := 0
+	inc := func() { count++ }
+	twice := func() { inc(); inc() }
+	twice()
+	fmt.Println(count)
+	twice()
+	fmt.Println(count)
 	x := 7
 	f := func() int { return x }
 	g := func() int { return f() }
