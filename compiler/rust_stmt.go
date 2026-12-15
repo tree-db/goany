@@ -1778,10 +1778,18 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 			keyCastExpr = ".downcast_ref::<" + keyType + ">().unwrap().clone()"
 		}
 
-		// Keep a single borrow of the range operand. A temporary returned by
-		// a call lives through the loop and the call runs exactly once.
-		mapKeysRef := e.mapTemporary(node.Body)
+		// A plain map binding can be updated by the loop. Borrow it only
+		// for each probe, before the body replaces its backing table.
+		// Capture computed sources once, including calls and indexed maps.
 		rangeMap := e.Opt.mapOperand(tokens[idx-1])
+		mapKeysRef := rustMapRead(rangeMap)
+		capture := ""
+		id, simple := ast.Unparen(node.X).(*ast.Ident)
+		if !simple || keyCode == id.Name || valCode == id.Name {
+			temp := e.mapTemporary(node.Body)
+			capture = "let " + temp + " = " + mapKeysRef + ";"
+			mapKeysRef = temp
+		}
 		ind4 := ind + "    "
 		ind8 := ind + "        "
 		var children []IRNode
@@ -1789,9 +1797,11 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 			Leaf(WhiteSpace, ind),
 			Leaf(LeftBrace, "{"),
 			Leaf(NewLine, "\n"),
-			Leaf(WhiteSpace, ind4),
-			Leaf(Identifier, "let "+mapKeysRef+" = "+rustMapRead(rangeMap)+";"),
-			Leaf(NewLine, "\n"),
+		)
+		if capture != "" {
+			children = append(children, Leaf(WhiteSpace, ind4), Leaf(Identifier, capture), Leaf(NewLine, "\n"))
+		}
+		children = append(children,
 			// let keysVar = hmap::hashMapKeys(mapKeysRef);
 			Leaf(WhiteSpace, ind4),
 			LeafTag(Keyword, "let", TagRust),
