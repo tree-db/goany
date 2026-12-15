@@ -1778,13 +1778,19 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 			keyCastExpr = ".downcast_ref::<" + keyType + ">().unwrap().clone()"
 		}
 
-		mapKeysRef := rustMapRead(xCode)
+		// Keep a single borrow of the range operand. A temporary returned by
+		// a call lives through the loop and the call runs exactly once.
+		mapKeysRef := e.mapTemporary(node.Body)
+		rangeMap := e.Opt.mapOperand(tokens[idx-1])
 		ind4 := ind + "    "
 		ind8 := ind + "        "
 		var children []IRNode
 		children = append(children,
 			Leaf(WhiteSpace, ind),
 			Leaf(LeftBrace, "{"),
+			Leaf(NewLine, "\n"),
+			Leaf(WhiteSpace, ind4),
+			Leaf(Identifier, "let "+mapKeysRef+" = "+rustMapRead(rangeMap)+";"),
 			Leaf(NewLine, "\n"),
 			// let keysVar = hmap::hashMapKeys(mapKeysRef);
 			Leaf(WhiteSpace, ind4),
@@ -1861,7 +1867,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Assignment, "="),
 				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "hmap::hashMapGet("+rustMapRead(xCode)+", "+keysVar+"["+loopIdx+" as usize].clone())"+castExpr),
+				Leaf(Identifier, "hmap::hashMapGet("+mapKeysRef+", "+keysVar+"["+loopIdx+" as usize].clone())"+castExpr),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)

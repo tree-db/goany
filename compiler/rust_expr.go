@@ -447,6 +447,13 @@ func (e *RustEmitter) PostVisitCallExprArg(node ast.Expr, index int, indent int)
 		return
 	}
 
+	// len borrows the map. Cloning the argument here would make a
+	// repeated length test copy the whole table on each iteration.
+	if e.Opt.currentCalleeName == "len" && e.isMapTypeExpr(node) {
+		e.fs.AddTree(argNode)
+		return
+	}
+
 	// Add .clone() inline for non-Copy types; CloneMovePass will remove where possible.
 	argType := e.getExprGoType(node)
 	if argType != nil && !isCopyType(argType) {
@@ -569,7 +576,7 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 				lenNode := IRTree(CallExpression, KindExpr,
 					Leaf(Identifier, "hmap::hashMapLen"),
 					Leaf(LeftParen, "("),
-					Leaf(Identifier, rustMapRead(argsStr)),
+					Leaf(Identifier, rustMapRead(e.Opt.mapOperand(argNode))),
 					Leaf(RightParen, ")"),
 				)
 				lenNode.OptMeta = &OptMeta{Kind: OptMapOp}
