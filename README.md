@@ -78,6 +78,16 @@ On Linux (Debian/Ubuntu):
 sudo apt install build-essential
 ```
 
+To run the focused compiler checks from the repository root, build the
+static formatter before invoking Go. The module minimum is Go 1.24.
+The full end-to-end workflow runs on Go 1.26.
+
+```sh
+make -C compiler/astyle -f Makefile.cgo
+go vet ./compiler ./cmd
+go test ./compiler ./cmd -skip TestE2E
+```
+
 For SDL2 graphics (optional):
 ```bash
 # macOS
