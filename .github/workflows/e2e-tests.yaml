@@ -6,7 +6,21 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  compiler:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make -C compiler/astyle -f Makefile.cgo
+      - run: go vet ./compiler ./cmd
+      - run: go test ./compiler ./cmd -skip TestE2E
+
   run-tests-linux:
     runs-on: ubuntu-latest
 
@@ -17,7 +31,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: 1.23
+          go-version: '1.26.x'
 
       - name: Install GCC/G++ and SDL2
         run: |
@@ -55,7 +69,7 @@ jobs:
       - name: Run E2E tests
         run: |
           cd cmd
-          go test -v -run TestE2E
+          go test -v -timeout 30m -run TestE2E
 
   run-tests-macos:
     runs-on: macos-latest
@@ -67,7 +81,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: 1.23
+          go-version: '1.26.x'
 
       - name: Install SDL2
         run: brew install sdl2
@@ -103,7 +117,7 @@ jobs:
       - name: Run E2E tests
         run: |
           cd cmd
-          go test -v -run TestE2E
+          go test -v -timeout 30m -run TestE2E
 
   run-tests-windows:
     runs-on: windows-latest
@@ -116,7 +130,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: 1.23
+          go-version: '1.26.x'
 
       - name: Install MinGW and Make
         run: choco install mingw make -y

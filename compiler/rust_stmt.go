@@ -170,10 +170,10 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		if lhsIdent, ok := node.Lhs[0].(*ast.Ident); ok {
 			if comment, ok := PtrLocalComments[lhsIdent.Pos()]; ok {
 				e.fs.AddTree(IRTree(AssignStatement, KindStmt,
-				Leaf(WhiteSpace, ind),
-				Leaf(LineComment, comment),
-				Leaf(NewLine, "\n"),
-			))
+					Leaf(WhiteSpace, ind),
+					Leaf(LineComment, comment),
+					Leaf(NewLine, "\n"),
+				))
 				return
 			}
 		}
@@ -1526,9 +1526,9 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 	} else if isDecrement {
 		if condBin.Op == token.GTR {
 			// for i := start; i > end; i-- → for i in (end+1..=start).rev()
-			rangeExpr := "(" + endCode + "+1..=" + startVal + ").rev()"
+			rangeExpr := "(" + endCode + " + 1..=" + startVal + ").rev()"
 			if stepVal != "1" {
-				rangeExpr = "(" + endCode + "+1..=" + startVal + ").rev().step_by(" + stepVal + ")"
+				rangeExpr = "(" + endCode + " + 1..=" + startVal + ").rev().step_by(" + stepVal + ")"
 			}
 			return buildForIn(rangeExpr)
 		} else if condBin.Op == token.GEQ {
