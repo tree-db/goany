@@ -38,7 +38,7 @@ func TestLibrary(t *testing.T) {
  func helper(n uint32) uint32 {return n &^ high}
  func Strip(v Value) uint32 {x:=v.Length; if x&high!=0{x &^= high};return helper(x)}
  func Add(n uint32)uint32{return n+1}
- func native(x uint32)uint32{return x^7}
+ func native(x uint32)uint32
  func Use(x uint32)uint32{return native(x)}
  func unrelated(){ ch:=make(chan int); close(ch) }
  `
@@ -74,8 +74,9 @@ func TestLibrary(t *testing.T) {
 		t.Fatal("selection emitted an artifact")
 	}
 	write("source.go", src)
+	generate("cpp", "Use", "requires a Go body")
 	const bind = `{"go":"native","native":"external_mask","params":["uint32"],"result":"uint32"}`
-	for _, bad := range []string{strings.Replace(bind, "native", "missing", 1), bind + "," + bind, strings.Replace(bind, "uint32", "uint16", 1), strings.Replace(bind, "external_mask", "bad;code", 1)} {
+	for _, bad := range []string{strings.Replace(bind, "{", `{"native":"alias",`, 1), strings.Replace(bind, "native", "missing", 1), bind + "," + bind, strings.Replace(bind, "uint32", "uint16", 1), strings.Replace(bind, "external_mask", "bad;code", 1)} {
 		path := write("bindings.json", "["+bad+"]")
 		out, err := exec.Command(tool, "-source", dir, "-library", "-backend", "cpp", "-exports", "Use", "-output", stem, "-bindings", path).CombinedOutput()
 		if err == nil || bytes.Contains(out, []byte("panic:")) {
@@ -83,6 +84,11 @@ func TestLibrary(t *testing.T) {
 		}
 	}
 	binding := write("bindings.json", "["+bind+"]")
+	generate("cpp", "Strip", "unused binding", "-bindings", binding)
+	// A bound implementation is opaque even if its Go body is unsupported.
+	write("source.go", strings.Replace(src, "func native(x uint32)uint32", "func native(x uint32)uint32{ return x/2 }", 1))
+	generate("cpp", "Use", "", "-check-sema", "-bindings", binding)
+	write("source.go", src)
 	for _, backend := range []string{"cpp", "rust"} {
 		t.Run(backend, func(t *testing.T) {
 			ext := ".hpp"
