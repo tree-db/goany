@@ -2367,8 +2367,10 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit, r
 	}
 	// Earlier substitutions are already in the rendered body. Limit their
 	// duplication across calls, or a chain of closures can grow exponentially.
-	// Single-use closures do not duplicate code.
-	const maxRepeatedBytes = 4096
+	// Scale the allowance with the original source, never with expanded
+	// callees. A large direct body may need short-lived mutable borrows
+	// at each call site. Keeping it bound could extend them across reads.
+	maxRepeatedBytes := max(4096, 16*int(lit.End()-lit.Pos()))
 	if len(calls) > 1 && renderedBytes > maxRepeatedBytes/len(calls) {
 		return false
 	}

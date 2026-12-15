@@ -51,6 +51,7 @@ func TestLibrary(t *testing.T) {
  func Add(n uint32)uint32{return n+1}
  func native(x uint32)uint32
  func Use(x uint32)uint32{return native(x)}
+ func Shift(x uint32)uint32{return (x<<2.0)>>(2.0/2)}
  func Oversized(x uint32)uint32{return native(x)<<32}
  func ShiftRight(x uint32)uint32{return native(x)>>33}
  func octet(x byte)byte
@@ -75,6 +76,7 @@ func TestLibrary(t *testing.T) {
 		generate(t, "cpp", name, "unsupported export name")
 	}
 	for _, bad := range []struct{ decl, reason string }{
+		{"func Bad(x uint32)uint32{return x<<x}", "shift requires"},
 		{"func Bad(x string)string{return x}", "unsupported library type"},
 		{"func Bad(x Value)bool{return x==x}", "struct comparison"},
 		{"func Bad(f func()bool)bool{return f()}", "dynamic"},
@@ -127,7 +129,7 @@ func TestLibrary(t *testing.T) {
 				cc = "rustc"
 			}
 			for i := 0; i < 2; i++ {
-				generate(t, backend, "ACopy,Count,Use,Strip,Add,Oversized,ShiftRight,Byte", "", "-bindings", binding)
+				generate(t, backend, "ACopy,Count,Use,Strip,Add,Shift,Oversized,ShiftRight,Byte", "", "-bindings", binding)
 				b, err := os.ReadFile(stem + ext)
 				if err != nil || bytes.Contains(b, []byte("unrelated")) {
 					t.Fatalf("bad output: %v %s", err, b)
@@ -157,7 +159,7 @@ int main(){
     return goany::ACopy({8}).X!=8 || goany::Count({1},{2})!=3 ||
         goany::Strip({0x80000005})!=5 || goany::Use(1)!=6 ||
         goany::Add(0xffffffff)!=0 || goany::Byte(2)!=3 ||
-        goany::Oversized(1)!=0 || goany::ShiftRight(1)!=0 || calls!=3;
+        goany::Shift(3)!=6 || goany::Oversized(1)!=0 || goany::ShiftRight(1)!=0 || calls!=3;
 }
 `)
 				run(t, cc, "-std=c++17", "client.cpp", "other.cpp", "-o", bin)
@@ -178,6 +180,7 @@ fn main(){
     assert_eq!(selected::Add(u32::MAX),0);
     assert_eq!(selected::Use(1),6);
     assert_eq!(selected::Byte(2),3);
+    assert_eq!(selected::Shift(3),6);
     assert_eq!(selected::Oversized(1),0);
     assert_eq!(selected::ShiftRight(1),0);
     assert_eq!(selected::calls(),3);

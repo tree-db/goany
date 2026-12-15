@@ -3,6 +3,7 @@ package library
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -330,6 +331,16 @@ func (r *renderer) expr(e ast.Expr) string {
 	case *ast.BinaryExpr:
 		if _, ok := info.TypeOf(x.X).Underlying().(*types.Struct); ok {
 			return r.fail("unsupported struct comparison")
+		}
+		if x.Op == token.SHL || x.Op == token.SHR {
+			// A shift can have an untyped integral count written as 1.0.
+			// Inspect the checked constant rather than parsing target syntax.
+			count := info.Types[x.Y]
+			b, ok := types.Unalias(count.Type).(*types.Basic)
+			if !ok || b.Info()&types.IsUntyped == 0 || count.Value == nil {
+				return r.fail("shift requires an untyped constant count")
+			}
+			return r.binary(x.Op, tv.Type, r.expr(x.X), constant.ToInt(count.Value).ExactString())
 		}
 		return r.binary(x.Op, tv.Type, r.expr(x.X), r.expr(x.Y))
 	}

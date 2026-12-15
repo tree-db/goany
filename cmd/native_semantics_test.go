@@ -227,6 +227,12 @@ func main() {
     y := x + 1
     y &^= 1
     fmt.Println(int(y))
+    var word uint = 7
+    word &^= 1
+    words := []uint{7}
+    words[0] &^= 2
+    fmt.Println(word)
+    fmt.Println(words[0])
     small := uint8(1)
     fmt.Println(small << 1)
     fmt.Println(uint8(255) &^ small)
@@ -1038,6 +1044,12 @@ func main() {
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust", "rust-refs")
+}
+
+func TestNativeRustLargeMutableClosure(t *testing.T) {
+	fixture := "package main\nimport \"fmt\"\nfunc main(){ x:=0; f:=func(){\n" +
+		strings.Repeat("x++\n", 600) + "}; f();fmt.Println(x);f();fmt.Println(x) }\n"
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }
 
 func TestNativeRustClosureExpansion(t *testing.T) {
