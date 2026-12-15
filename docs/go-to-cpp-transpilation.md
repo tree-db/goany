@@ -558,7 +558,13 @@ std::size(items)
 
 ### `append`
 
-Emitted as template overloads:
+Byte slice appends accept typed byte values and untyped integer constants,
+including multiple values in one call. The destination and values are evaluated
+in Go source order. Byte slice and string spreads are supported.
+
+The backend implements append with template overloads and an ordered byte
+slice path. The single-element and initializer-list overloads grow a vector
+in place, and the spread overload returns a vector value.
 
 ```cpp
 // Single element
@@ -577,9 +583,10 @@ std::vector<T>& append(std::vector<T>& vec, const std::initializer_list<T>& elem
 
 // Vector
 template <typename T>
-std::vector<T>& append(std::vector<T>& vec, const std::vector<T>& elements) {
-    vec.insert(vec.end(), elements.begin(), elements.end());
-    return vec;
+std::vector<T> append(const std::vector<T>& vec, const std::vector<T>& elements) {
+    auto result = vec;
+    result.insert(result.end(), elements.begin(), elements.end());
+    return result;
 }
 
 // const char* to string vector

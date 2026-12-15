@@ -212,3 +212,56 @@ func TestNativeJavaScriptRejectsWideBitClear(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeCppByteAppend(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+
+type cipherByte byte
+
+func appendEscaped(dst, logical []byte) []byte {
+	for _, b := range logical {
+		if b == 0 {
+			dst = append(dst, 0, 255)
+		} else {
+			dst = append(dst, b)
+		}
+	}
+	return dst
+}
+
+func destination() []byte {
+	fmt.Println("destination")
+	return []byte{42}
+}
+
+func element(n byte) byte {
+	fmt.Println(int(n))
+	return n
+}
+
+func main() {
+	for i := 0; i < 256; i++ {
+		buf := appendEscaped([]byte{42}, []byte{0, byte(i), 255, 0})
+		for j := 0; j < len(buf); j++ {
+			fmt.Println(int(buf[j]))
+		}
+	}
+	ordered := append(destination(), element(0), element(255))
+	tail := []byte{17, 19}
+	ordered = append(ordered, tail...)
+	ordered = append(ordered, "ok"...)
+	ordered = append(ordered, 99)
+	ordered = append(ordered, ordered...)
+	for _, b := range ordered {
+		fmt.Println(int(b))
+	}
+	named := []cipherByte{3}
+	named = append(named, 0, 255)
+	for _, b := range named {
+		fmt.Println(int(b))
+	}
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp")
+}

@@ -376,6 +376,7 @@ func (e *CppEmitter) PreVisitProgram(indent int) {
 
 	// Write C++ header
 	e.fs.AddTree(IRNode{Type: Preamble, Kind: KindDecl, Content: "#include <vector>\n" +
+		"#include <array>\n" +
 		"#include <string>\n" +
 		"#include <tuple>\n" +
 		"#include <any>\n" +
@@ -462,14 +463,40 @@ std::vector<T>& append(std::vector<T> &vec,
   return result;                         // Return the new vector
 }
 
-// Overload to allow appending another vector
+// Spread append returns a vector value. The input may alias the destination.
 template <typename T>
-std::vector<T>& append( std::vector<T> &vec,
-                      const std::vector<T> &elements) {
-  std::vector<T> result = vec; // Create a copy of the original vector
-  result.insert(result.end(), elements.begin(),
-                elements.end()); // Append the elements
-  return result;                 // Return the new vector
+std::vector<T> append(const std::vector<T>& vec,
+                      const std::vector<T>& elements) {
+  auto result = vec;
+  result.insert(result.end(), elements.begin(), elements.end());
+  return result;
+}
+
+inline std::vector<std::uint8_t> append(const std::vector<std::uint8_t>& vec,
+                                        const std::string& elements) {
+  auto result = vec;
+  result.insert(result.end(), elements.begin(), elements.end());
+  return result;
+}
+
+// A braced tuple evaluates destination and elements in Go source order.
+template <typename Dest, std::size_t N>
+std::vector<std::uint8_t>& goany_append_bytes(
+    const std::tuple<std::tuple<Dest>, std::array<std::uint8_t, N>>& args) {
+  auto& vec = std::get<0>(std::get<0>(args));
+  auto& elements = std::get<1>(args);
+  if constexpr (N == 1) {
+    vec.push_back(elements.front());
+  } else {
+    vec.insert(vec.end(), elements.begin(), elements.end());
+  }
+  return vec;
+}
+
+template <typename Dest, typename Elements>
+std::vector<std::uint8_t> goany_append_bytes(
+    const std::tuple<std::tuple<Dest>, std::tuple<Elements>>& args) {
+  return append(std::get<0>(std::get<0>(args)), std::get<0>(std::get<1>(args)));
 }
 
 template <typename T>
@@ -848,6 +875,9 @@ func (e *CppEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 		}
 		return
 	case "append":
+		if e.emitByteAppend(node, tokens[1:]) {
+			return
+		}
 		e.fs.AddTree(IRTree(CallExpression, KindExpr,
 			Leaf(Identifier, "append"),
 			Leaf(LeftParen, "("),
@@ -1062,6 +1092,57 @@ func (e *CppEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 // ============================================================
 // Selector Expressions (a.b)
 // ============================================================
+
+func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
+	if len(node.Args) == 0 {
+		return false
+	}
+	t := e.getExprGoType(node.Args[0])
+	if t == nil {
+		return false
+	}
+	slice, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return false
+	}
+	element, ok := slice.Elem().Underlying().(*types.Basic)
+	if !ok || element.Kind() != types.Uint8 {
+		return false
+	}
+
+	// A top-level argument is a tree with nested commas preserved separately.
+	var args []IRNode
+	for _, arg := range emitted {
+		if arg.Type != Comma {
+			arg.OptMeta = nil // The generated tuple borrows the argument.
+			args = append(args, arg)
+		}
+	}
+	if len(args) == 1 {
+		e.fs.AddTree(args[0])
+		return true
+	}
+	if len(args) != len(node.Args) {
+		unsupportedNativeOperator(e.pkg, node.Lparen, "C++ byte append could not lower its arguments")
+	}
+	children := []IRNode{Leaf(Identifier, "goany_append_bytes(std::tuple{std::forward_as_tuple("),
+		args[0], Leaf(Identifier, "), ")}
+	if node.Ellipsis.IsValid() {
+		children = append(children, Leaf(Identifier, "std::forward_as_tuple("), args[1], Leaf(RightParen, ")"))
+	} else {
+		children = append(children, Leaf(Identifier, fmt.Sprintf("std::array<std::uint8_t, %d>{", len(args)-1)))
+		for i, arg := range args[1:] {
+			if i != 0 {
+				children = append(children, Leaf(Comma, ", "))
+			}
+			children = append(children, Leaf(Identifier, "static_cast<std::uint8_t>("), arg, Leaf(RightParen, ")"))
+		}
+		children = append(children, Leaf(RightBrace, "}"))
+	}
+	children = append(children, Leaf(RightBrace, "}"), Leaf(RightParen, ")"))
+	e.fs.AddTree(IRTree(CallExpression, KindExpr, children...))
+	return true
+}
 
 func (e *CppEmitter) PostVisitSelectorExprX(node ast.Expr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitSelectorExprX))
