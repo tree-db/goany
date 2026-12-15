@@ -9,6 +9,9 @@ goany -library -source ./page -exports Mark,Strip -backend rust -output gen/page
 rustc --edition=2021 --crate-type lib gen/page.rs -o libpage.rlib
 ```
 
+Structs retain exported Go names. Private struct names receive the prefix
+`goany_type_` to keep them distinct from generated locals and Rust scalars.
+
 Include gen/page.hpp from C++17 and call goany::Mark. Link a Rust client with
 `--extern page=libpage.rlib` and call page::Mark. The C++ header uses inline
 functions. Use one generated selection per namespace. These are source APIs.

@@ -139,8 +139,14 @@ func (r *renderer) typ(t types.Type) string {
 	}
 	if n, ok := types.Unalias(t).(*types.Named); ok {
 		if st, ok := n.Underlying().(*types.Struct); ok && n.Obj().Pkg() == r.pkg.Types && n.TypeArgs().Len() == 0 && n.Obj().Parent() == r.pkg.Types.Scope() && safeName(n.Obj().Name()) {
-			r.structs[n.Obj().Name()] = st
-			return n.Obj().Name()
+			// Exported names cannot collide with vN, helperN or Rust scalar
+			// names. Give private structs a disjoint, deterministic prefix.
+			name := n.Obj().Name()
+			if !n.Obj().Exported() {
+				name = "goany_type_" + name
+			}
+			r.structs[name] = st
+			return name
 		}
 	}
 	return r.fail("unsupported library type %s", t)
