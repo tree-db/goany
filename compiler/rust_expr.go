@@ -161,8 +161,8 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
 	if node.Op == token.SHL || node.Op == token.SHR {
-		if shifted := e.fixedWidthShift(node, leftNode, rightNode); shifted != "" {
-			e.fs.AddTree(Leaf(Identifier, shifted))
+		if shifted, ok := e.fixedWidthShift(node, leftNode, rightNode); ok {
+			e.fs.AddTree(shifted)
 			return
 		}
 	}
@@ -2100,36 +2100,37 @@ func rustMaskSuffix(typ types.Type) string {
 
 // Rust masks oversize counts in release builds and may reject them outright.
 // Evaluate operands once in order, checking the full count before narrowing.
-func (e *RustEmitter) fixedWidthShift(node *ast.BinaryExpr, left, right IRNode) string {
+func (e *RustEmitter) fixedWidthShift(node *ast.BinaryExpr, left, right IRNode) (IRNode, bool) {
 	t := e.getExprGoType(node)
 	if t == nil {
-		return ""
+		return IRNode{}, false
 	}
 	b, ok := t.Underlying().(*types.Basic)
 	if !ok {
-		return ""
+		return IRNode{}, false
 	}
 	switch b.Kind() {
 	case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
 	default:
-		return ""
+		return IRNode{}, false
 	}
 	typ := rustMaskSuffix(t)
 	if v, ok := exactInteger(e.pkg, node); ok {
-		return "(" + v + typ + ")"
+		return Leaf(Identifier, "("+v+typ+")"), true
 	}
-	x, n := left.Serialize(), right.Serialize()
+	// Keep call argument metadata for the reference optimization pass.
 	if v, ok := exactInteger(e.pkg, node.X); ok {
-		x = v + typ
+		left = Leaf(Identifier, v+typ)
 	}
 	if v, ok := exactInteger(e.pkg, node.Y); ok {
-		n = v + "i128"
+		right = Leaf(Identifier, v+"i128")
 	}
 	value, count := e.mapTemporary(node), e.mapTemporary(node)
 	overflow := "0"
 	if node.Op == token.SHR && b.Info()&types.IsUnsigned == 0 {
 		overflow = value + " >> (" + typ + "::BITS - 1)"
 	}
-	return fmt.Sprintf("(match ((%s) as %s, (%s) as i128) { (_, ..=-1) => panic!(%q), (%s, %s) => if %s >= %s::BITS as i128 { %s } else { %s %s (%s as u32) } })",
-		x, typ, n, "negative shift count", value, count, count, typ, overflow, value, node.Op.String(), count)
+	tail := fmt.Sprintf(") as i128) { (_, ..=-1) => panic!(%q), (%s, %s) => if %s >= %s::BITS as i128 { %s } else { %s %s (%s as u32) } })",
+		"negative shift count", value, count, count, typ, overflow, value, node.Op.String(), count)
+	return IRTree(ParenExpression, KindExpr, Leaf(Identifier, "(match (("), left, Leaf(Identifier, ") as "+typ+", ("), right, Leaf(Identifier, tail)), true
 }

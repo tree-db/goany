@@ -89,10 +89,11 @@ std::string s = "hello";
 
 ### Local variables without initializers
 
-Local variables are value-initialized to Go's zero value. For example, a
+Scalar locals are value-initialized to Go's zero value. For example, a
 `var sum float32` accumulator is emitted as `float sum{};`, and a slice
 local starts as an empty vector. Map locals use the backend's map
-initialization path.
+initialization path. A fixed array also maps to an empty vector. Its declared
+length and zero elements are not preserved.
 
 ### Multi-value declarations
 
@@ -563,7 +564,9 @@ including multiple values in one call. The destination and values are evaluated
 in Go source order. Byte slice and string spreads are supported. Byte append
 returns a vector value and leaves the original vector's length unchanged.
 Direct assignments back to the same variable can append in place when the
-element expressions contain no calls. C++ vectors store slice values
+element expressions contain only pure operations, conversions or builtin
+`len`. Indexed destinations such as `rows[i]` and `items[i].Bytes` with
+callbacks are rejected because the callback may invalidate their storage. C++ vectors store slice values
 independently, so shared Go backing-array writes are outside this mapping.
 
 The backend implements append with template overloads and an ordered byte
@@ -705,6 +708,9 @@ auto val = std::any_cast<int>(std::any(x));
 
 Go's `x &^ y` becomes `x & ~(y)` with Go's grouping. Compound `&^=`
 evaluates a slice index once and accesses the element after evaluating the
-right-hand side, which may have grown the slice. Use variables, fields or
-a single index into a slice variable or field. Map elements, nested indices
-and temporary bases are diagnosed at the Go operator position.
+right-hand side, which may have grown the slice. Use variables, stable fields rooted at a variable
+or a single index into such a slice. Map elements, fields reached through
+an index such as `items[0].Mask`, nested indices and temporary bases are
+diagnosed at the Go operator position. Untyped `&^` intermediates must
+fit a signed or unsigned 64-bit integer, even inside a larger constant
+expression. Fold wider intermediates in Go before translation.

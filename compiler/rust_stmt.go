@@ -772,14 +772,7 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 			lhs.Children[1].Type != LeftBracket || lhs.Children[3].Type != RightBracket {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= indexed assignment target is unsupported")
 		}
-		idx, mask := "__goany_index", "__goany_rhs"
-		base := lhs.Children[0].Serialize()
-		if base == idx {
-			idx += "_"
-		}
-		if base == mask {
-			mask += "_"
-		}
+		idx, mask := e.mapTemporary(index), e.mapTemporary(index)
 		first, second, pattern := lhs.Children[2], rhs, idx+", "+mask
 		if nativeDeferredIndex(e.pkg, index.Index) {
 			// Read the variable after a callback may have changed it.
@@ -1397,7 +1390,8 @@ func (e *RustEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 	}
 
 	// Full for loop that doesn't match a range pattern: emit as loop with manual control
-	// Use __first_iter guard so that `continue` goes to top of loop which executes post
+	firstIter := e.mapTemporary(node)
+	// Use a fresh first-iteration guard so that `continue` goes to top of loop which executes post
 	// Pattern: { init; let mut __first = true; loop { if !__first { post; } __first = false; if !cond { break; } body; } }
 	if condCode == "" {
 		condCode = "true"
@@ -1426,7 +1420,7 @@ func (e *RustEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 		Leaf(WhiteSpace, " "),
 		LeafTag(Keyword, "mut", TagRust),
 		Leaf(WhiteSpace, " "),
-		Leaf(Identifier, "__first_iter"),
+		Leaf(Identifier, firstIter),
 		Leaf(WhiteSpace, " "),
 		Leaf(Assignment, "="),
 		Leaf(WhiteSpace, " "),
@@ -1445,7 +1439,7 @@ func (e *RustEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 			Leaf(IfKeyword, "if"),
 			Leaf(WhiteSpace, " "),
 			Leaf(UnaryOperator, "!"),
-			Leaf(Identifier, "__first_iter"),
+			Leaf(Identifier, firstIter),
 			Leaf(WhiteSpace, " "),
 			Leaf(LeftBrace, "{"),
 			Leaf(NewLine, "\n"),
@@ -1460,7 +1454,7 @@ func (e *RustEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 	}
 	children = append(children,
 		Leaf(WhiteSpace, ind8),
-		Leaf(Identifier, "__first_iter"),
+		Leaf(Identifier, firstIter),
 		Leaf(WhiteSpace, " "),
 		Leaf(Assignment, "="),
 		Leaf(WhiteSpace, " "),
@@ -1537,6 +1531,38 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 	// lowering whenever the Go bound could change between iterations.
 	endCode, constantBound := exactInteger(e.pkg, condBin.Y)
 	if !constantBound {
+		return IRNode{}
+	}
+
+	// A Rust range ignores changes to its binding during the loop.
+	counter := e.pkg.TypesInfo.ObjectOf(loopIdent)
+	writesCounter := func(x ast.Expr) bool {
+		id, ok := ast.Unparen(x).(*ast.Ident)
+		return ok && e.pkg.TypesInfo.ObjectOf(id) == counter
+	}
+	modified := false
+	ast.Inspect(node.Body, func(n ast.Node) bool {
+		if modified {
+			return false
+		}
+		switch stmt := n.(type) {
+		case *ast.AssignStmt:
+			for _, target := range stmt.Lhs {
+				if writesCounter(target) {
+					modified = true
+					break
+				}
+			}
+		case *ast.IncDecStmt:
+			modified = writesCounter(stmt.X)
+		case *ast.RangeStmt:
+			modified = writesCounter(stmt.Key) || writesCounter(stmt.Value)
+		case *ast.UnaryExpr:
+			modified = stmt.Op == token.AND && writesCounter(stmt.X)
+		}
+		return !modified
+	})
+	if modified {
 		return IRNode{}
 	}
 
