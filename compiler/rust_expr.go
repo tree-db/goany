@@ -1088,6 +1088,10 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 		if valType != "Rc<dyn Any>" {
 			elem := mapGoType.Underlying().(*types.Map).Elem()
 			zero := e.rustDefaultForGoType(elem)
+			if _, record := elem.Underlying().(*types.Struct); record {
+				// Reuse the qualified downcast type for imported structs.
+				zero = valType + "::default()"
+			}
 			if valType == "hmap::HashMap" {
 				zero = rustEmptyMap(elem)
 			}

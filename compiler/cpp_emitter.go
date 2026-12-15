@@ -784,12 +784,37 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
 	if node.Op == token.SHL || node.Op == token.SHR {
+		// A constant shift can be buried in a runtime expression. Preserve
+		// its value before C++ selects the width of the left operand.
+		if value, ok := exactInteger(e.pkg, node); ok {
+			v := e.pkg.TypesInfo.Types[node].Value
+			if _, signed := constant.Int64Val(v); signed {
+				if value == "-9223372036854775808" {
+					value = "(-9223372036854775807LL - 1)"
+				}
+				e.fs.AddTree(Leaf(Identifier, "("+value+")"))
+				return
+			}
+			if _, unsigned := constant.Uint64Val(v); unsigned {
+				e.fs.AddTree(Leaf(Identifier, value+"ULL"))
+				return
+			}
+		}
 		if t := e.getExprGoType(node); t != nil && e.pkg.TypesInfo.Types[node].Value == nil {
 			if b, ok := t.Underlying().(*types.Basic); ok {
 				switch b.Kind() {
 				case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
 					leftNode = e.bitClearOperand(node.X, leftNode)
 					rightNode = e.bitClearOperand(node.Y, rightNode)
+					// Restore narrow Go counts after C++ integer promotion.
+					if typ := e.getExprGoType(node.Y); typ != nil && e.pkg.TypesInfo.Types[node.Y].Value == nil {
+						if count, ok := typ.Underlying().(*types.Basic); ok {
+							switch count.Kind() {
+							case types.Uint8, types.Int8, types.Uint16, types.Int16:
+								rightNode = IRTree(CallExpression, KindExpr, Leaf(Identifier, "static_cast<"+getCppTypeName(count)+">("), rightNode, Leaf(Identifier, ")"))
+							}
+						}
+					}
 					e.fs.AddTree(IRTree(CallExpression, KindExpr,
 						Leaf(Identifier, fmt.Sprintf("goany_fixed_shift<%s, %t>(std::tuple{", getCppTypeName(b), node.Op == token.SHL)),
 						leftNode, Leaf(Comma, ", "), rightNode, Leaf(Identifier, "})")))
@@ -2623,7 +2648,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable slice variable or field")
 			}
 			index, readIndex := target.Children[2], "goany_index"
-			if nativeStableTarget(idx.Index) {
+			if nativeDeferredIndex(idx.Index) {
 				// The RHS can change a variable index. Delay only the read,
 				// keeping calls in an effectful index before the RHS.
 				index = IRTree(ParenExpression, KindExpr, Leaf(Identifier, "[&]() { return "), index, Leaf(Identifier, "; }"))

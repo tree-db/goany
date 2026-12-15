@@ -83,3 +83,19 @@ func nativeStableTarget(expr ast.Expr) bool {
 	}
 	return false
 }
+
+// Delay pure index reads until after the RHS, including arithmetic like i+1.
+// A call or receive has its own evaluation order and must stay before the RHS.
+func nativeDeferredIndex(expr ast.Expr) bool {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.Ident, *ast.BasicLit:
+		return true
+	case *ast.SelectorExpr:
+		return nativeDeferredIndex(x.X)
+	case *ast.BinaryExpr:
+		return nativeDeferredIndex(x.X) && nativeDeferredIndex(x.Y)
+	case *ast.UnaryExpr:
+		return x.Op != token.ARROW && nativeDeferredIndex(x.X)
+	}
+	return false
+}
