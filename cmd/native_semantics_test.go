@@ -369,3 +369,21 @@ func main() {
 		},
 	}, "js")
 }
+
+func TestNativeRustStringMapLookup(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+    m := make(map[string]int)
+    m["hello"]=42
+    value, ok:=m["hello"]
+    fmt.Println(value)
+    fmt.Println(ok)
+    missing:="missing"
+    value,ok=m[missing]
+    fmt.Println(value)
+    fmt.Println(ok)
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "rust")
+}
