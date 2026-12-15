@@ -620,6 +620,15 @@ func main() {
 	limits := make(map[string]int8)
 	limits["min"] = -128
 	fmt.Println(limits["min"])
+	if len(m)>0 {
+		v,m:=m["hello"]
+		fmt.Println(v)
+		fmt.Println(m)
+	}
+	_,exists:=m["hello"]
+	fmt.Println(exists)
+	first,_:=m["hello"]
+	fmt.Println(first)
 	value, ok := m["hello"]
 	fmt.Println(value)
 	fmt.Println(ok)
