@@ -215,7 +215,10 @@ func TestNativeWideBitClear(t *testing.T) {
 import "fmt"
 
 func main() {
-	var x uint64 = 0xf000000080000001
+	var x uint64 = 0xffffffffffffffff
+	fmt.Println(x &^ (1 << 40))
+	x &^= (1 << 40)
+	fmt.Println(x)
 	fmt.Println(x &^ 0x80000000)
 	x &^= 0x80000000
 	fmt.Println(x)
@@ -289,6 +292,7 @@ func main() {
 	tail := []byte{17, 19}
 	ordered = append(ordered, tail...)
 	ordered = append(ordered, "ok"...)
+    ordered = append(ordered, "a\x00z"...)
 	ordered = append(ordered, 99)
 	ordered = append(ordered, ordered...)
 	for _, b := range ordered {
@@ -347,7 +351,11 @@ func main() {
 	fmt.Println(accumulate64([]float64{16777216, 1, -16777216}, []float64{1, 1, 1}))
 	fmt.Println(accumulate32([]float32{}, []float32{}))
 
-	a := float32(1.00000011920928955078125)
+	const k = 16777217
+    cancel := float32(-16777216)
+    cancel += k
+    fmt.Println(int(cancel))
+    a := float32(1.00000011920928955078125)
 	product := a * a
 	fmt.Println(product == float32(1.0000002384185791015625))
 	fmt.Println(a*a == float32(1.0000002384185791015625))
@@ -395,4 +403,26 @@ func main() {
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
+func TestNativeJavaScriptAssignmentOrder(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+type S struct{ Mask uint32 }
+func main(){
+ var x uint32 = 7
+ values := []uint32{7}
+ s:=S{Mask:7}
+ reset:=func()uint32 { x=3; return 1 }
+ resetIndex:=func()uint32 { values[0]=3; return 1 }
+ resetField:=func()uint32 { s.Mask=3; return 1 }
+ x &^= reset()
+ values[0] &^= resetIndex()
+ s.Mask &^= resetField()
+ fmt.Println(x)
+ fmt.Println(values[0])
+ fmt.Println(s.Mask)
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "js")
 }

@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"log"
@@ -729,6 +730,23 @@ func (e *CppEmitter) PostVisitBinaryExprRight(node ast.Expr, indent int) {
 	}
 }
 
+// Evaluate constant masks before C++ can apply its narrower literal rules
+// (for example, 1 << 40 overflows a C++ int before a surrounding cast).
+func (e *CppEmitter) bitClearMask(expr ast.Expr, fallback IRNode) IRNode {
+	if e.pkg != nil && e.pkg.TypesInfo != nil {
+		if v := e.pkg.TypesInfo.Types[expr].Value; v != nil && v.Kind() == constant.Int {
+			value := v.ExactString()
+			if constant.Sign(v) >= 0 {
+				value += "ULL"
+			} else if value == "-9223372036854775808" {
+				value = "(-9223372036854775807LL - 1)"
+			}
+			return Leaf(Identifier, value)
+		}
+	}
+	return fallback
+}
+
 func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitBinaryExpr))
 	var leftNode, rightNode IRNode
@@ -743,6 +761,7 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	op := node.Op.String()
 	if node.Op == token.AND_NOT {
 		op = "&"
+		rightNode = e.bitClearMask(node.Y, rightNode)
 		// Go types an untyped mask to match the other operand before taking
 		// its complement. A C++ literal could otherwise complement at a
 		// narrower width, losing the upper bits of a uint64 result.
@@ -1166,6 +1185,18 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 	children := []IRNode{Leaf(Identifier, helper+"(std::tuple{std::forward_as_tuple("),
 		args[0], Leaf(Identifier, "), ")}
 	if node.Ellipsis.IsValid() {
+		// Spell constant strings byte-for-byte. C string conversion truncates
+		// NULs, and hexadecimal escapes can consume following digits.
+		if e.pkg != nil && e.pkg.TypesInfo != nil {
+			if v := e.pkg.TypesInfo.Types[node.Args[1]].Value; v != nil && v.Kind() == constant.String {
+				raw := constant.StringVal(v)
+				var literal strings.Builder
+				for i := 0; i < len(raw); i++ {
+					fmt.Fprintf(&literal, "\\%03o", raw[i])
+				}
+				args[1] = Leaf(Identifier, fmt.Sprintf("std::string(\"%s\", %d)", literal.String(), len(raw)))
+			}
+		}
 		children = append(children, Leaf(Identifier, "std::forward_as_tuple("), args[1], Leaf(RightParen, ")"))
 	} else {
 		children = append(children, Leaf(Identifier, fmt.Sprintf("std::array<std::uint8_t, %d>{", len(args)-1)))
@@ -2458,7 +2489,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_rhs()); })("),
 			tokens[0],
 			Leaf(Identifier, ", [&]() { return "),
-			tokens[1],
+			e.bitClearMask(node.Rhs[0], tokens[1]),
 			Leaf(Identifier, "; });"),
 			Leaf(NewLine, "\n"),
 		))
