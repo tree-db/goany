@@ -1291,7 +1291,7 @@ func (e *JSEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	xNode := collectToNode(tokens)
 	op := node.Op.String()
 	if node.Op == token.XOR {
-		if kind := jsBasicKind(e.getExprGoType(node)); kind == types.Int64 || kind == types.Uint64 {
+		if kind := jsBasicKind(e.getExprGoType(node)); !jsFixedWidthInteger(kind) {
 			if v, ok := e.safeIntegerConstant(node); ok {
 				e.fs.AddLeaf(v, TagLiteral, nil)
 				return

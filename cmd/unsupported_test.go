@@ -19,6 +19,7 @@ func TestNativeUnsupportedBodies(t *testing.T) {
 		{"instantiated", "import o \"example.org/test/owner\"\nfunc main(){_=o.NewGeneric[int]()}", "imported pointer result"},
 		{"inferred", "import o \"example.org/test/owner\"\nfunc main(){_=o.Identity(&o.Owner{})}", "imported pointer result"},
 		{"indirect", "import b \"example.org/test/bridge\"\nfunc main(){v:=b.Value();_=v.Pointer()}", "imported pointer result"},
+		{"local-var", "import o \"example.org/test/owner\"\nfunc main(){var p = o.New(); println(p)}", "imported pointer result"},
 		{"pool", "import lib \"example.org/test/owner\"\nfunc main(){a:=lib.New(); b:=lib.New(); if a==b { panic(1) }}", "imported pointer result"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

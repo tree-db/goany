@@ -492,7 +492,10 @@ func (v *BasePassVisitor) traverseStmt(stmt ast.Stmt, indent int) {
 					for i := 0; i < len(valueSpec.Names); i++ {
 						v.emitter.GetForestBuilder().AddVisitMarker(PreVisitDeclStmtValueSpecType)
 						v.emitter.PreVisitDeclStmtValueSpecType(valueSpec, i, indent)
-						v.traverseExpression(valueSpec.Type, indent)
+						// An inferred local still needs its initializer visited.
+						if valueSpec.Type != nil {
+							v.traverseExpression(valueSpec.Type, indent)
+						}
 						v.emitter.GetForestBuilder().AddVisitMarker(PostVisitDeclStmtValueSpecType)
 						v.emitter.PostVisitDeclStmtValueSpecType(valueSpec, i, indent)
 						v.emitter.GetForestBuilder().AutoCollect(PostVisitDeclStmtValueSpecType)
