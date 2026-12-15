@@ -367,6 +367,9 @@ func element(n byte) byte {
 }
 
 func main() {
+	rows := [][]byte{[]byte{1, 2}}
+	extended := append(rows[0], byte(len(rows[0])))
+	fmt.Println(int(extended[2]))
 	for i := 0; i < 256; i++ {
 		buf := appendEscaped([]byte{42}, []byte{0, byte(i), 255, 0})
 		for j := 0; j < len(buf); j++ {
@@ -459,6 +462,10 @@ func index32() int {
 }
 
 func main() {
+	var shifted float32 = 1 << 40
+	fmt.Println(int(shifted))
+	shifted += 1 << 40
+	fmt.Println(int(shifted))
 	fmt.Println(accumulate32([]float32{16777216, 1, -16777216}, []float32{1, 1, 1}))
 	fmt.Println(accumulate64([]float64{16777216, 1, -16777216}, []float64{1, 1, 1}))
 	fmt.Println(accumulate32([]float32{}, []float32{}))
@@ -585,6 +592,21 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }
 
+func TestNativeVariableIndex(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+	a := []uint32{7, 11}
+	i := 0
+	change := func() uint32 { i = 1; return 1 }
+	a[i] &^= change()
+	fmt.Println(a[0])
+	fmt.Println(a[1])
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust", "js")
+}
+
 func TestNativeJavaScriptAssignmentOrder(t *testing.T) {
 	const fixture = `package main
 
@@ -662,6 +684,13 @@ import "fmt"
 const mask = 3
 
 func main() {
+	a := make([]uint32, 1)
+	a[0] = 7
+	a[0] &^= uint32(0x80000000)
+	fmt.Println(a[0])
+	var wide uint64 = 15
+	wide &^= (1<<63) | 1
+	fmt.Println(wide)
 	var x uint32 = 7
 	fmt.Println(x &^ mask)
 	x &^= mask

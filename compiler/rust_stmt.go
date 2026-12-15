@@ -747,7 +747,7 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 		unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= map targets are unsupported")
 	}
 	if v, ok := exactInteger(e.pkg, node.Rhs[0]); ok {
-		rhs = Leaf(Identifier, v)
+		rhs = Leaf(Identifier, v+rustMaskSuffix(e.getExprGoType(node.Lhs[0])))
 	}
 	target := ast.Unparen(node.Lhs[0])
 	if index, ok := target.(*ast.IndexExpr); ok {
@@ -767,15 +767,20 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 		if base == mask {
 			mask += "_"
 		}
+		first, second, pattern := lhs.Children[2], rhs, idx+", "+mask
+		if nativeStableTarget(index.Index) {
+			// Read the variable after a callback may have changed it.
+			first, second, pattern = rhs, first, mask+", "+idx
+		}
 		// Match scrutinee operands evaluate left to right, before names are
 		// bound. Delay the mutable index access until RHS evaluation ends.
 		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
 			Leaf(WhiteSpace, ind),
 			Leaf(Identifier, "match ("),
-			lhs.Children[2],
+			first,
 			Leaf(Identifier, ", "),
-			rhs,
-			Leaf(Identifier, ") { ("+idx+", "+mask+") => "),
+			second,
+			Leaf(Identifier, ") { ("+pattern+") => "),
 			lhs.Children[0],
 			Leaf(Identifier, "["+idx+"] &= !"+mask+" };"),
 			Leaf(NewLine, "\n"),

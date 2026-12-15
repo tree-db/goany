@@ -162,17 +162,7 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		op = "&"
 		// Without an explicit width, two folded constants default to i32
 		// in Rust even when the Go expression has a wider unsigned type.
-		suffix := ""
-		if typ := e.getExprGoType(node); typ != nil {
-			if basic, ok := typ.Underlying().(*types.Basic); ok && basic.Info()&types.IsUntyped == 0 {
-				switch basic.Kind() {
-				case types.Uint:
-					suffix = "u32" // Goany maps Go uint to Rust u32.
-				case types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
-					suffix = getRustValueTypeCast(basic)
-				}
-			}
-		}
+		suffix := rustMaskSuffix(e.getExprGoType(node))
 		// Intermediate constants may exceed the checked width even when
 		// the complete value fits, for example (1<<40 | 7) &^ (1<<40).
 		if v, ok := exactInteger(e.pkg, node); ok {
@@ -2061,4 +2051,19 @@ func (e *RustEmitter) PostVisitFuncLit(node *ast.FuncLit, indent int) {
 			bodyNode,
 		))
 	}
+}
+
+func rustMaskSuffix(typ types.Type) string {
+	suffix := ""
+	if typ != nil {
+		if basic, ok := typ.Underlying().(*types.Basic); ok && basic.Info()&types.IsUntyped == 0 {
+			switch basic.Kind() {
+			case types.Uint:
+				suffix = "u32" // Goany maps Go uint to Rust u32.
+			case types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+				suffix = getRustValueTypeCast(basic)
+			}
+		}
+	}
+	return suffix
 }
