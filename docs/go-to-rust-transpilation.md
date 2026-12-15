@@ -1007,3 +1007,12 @@ Map reads borrow the map in both reference modes. Writes replace the
 map with the result of a setter. Compound map assignments such as
 `m[k] += x` are rejected at the operator. For simple keys and values,
 use an explicit read, compute the new value, and assign it to the key.
+
+Map range takes a snapshot of keys and looks up values during iteration.
+Direct calls to clear or delete in the loop cause removed keys to be
+skipped. Replacing the ranged map or its owner is unsupported. The
+functional runtime does not preserve shared map identity through aliases.
+
+The emitter only substitutes parameterless local closure bodies at direct
+calls. Taking the closure as a value keeps the binding. Reassigning that
+binding is unsupported because distinct Rust closures have distinct types.
