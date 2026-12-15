@@ -173,6 +173,12 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 				}
 			}
 		}
+		// Intermediate constants may exceed the checked width even when
+		// the complete value fits, for example (1<<40 | 7) &^ (1<<40).
+		if v, ok := exactInteger(e.pkg, node); ok {
+			e.fs.AddTree(Leaf(Identifier, "("+v+suffix+")"))
+			return
+		}
 		if v, ok := exactInteger(e.pkg, node.X); ok {
 			leftNode = Leaf(Identifier, v+suffix)
 		}
@@ -545,7 +551,9 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 	if ident, ok := node.Fun.(*ast.Ident); ok {
 		if body, found := e.localClosureBodies[ident.Name]; found {
 			if braceIdx := strings.Index(body, "{"); braceIdx >= 0 {
-				e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, body[braceIdx:])))
+				// A return in an inlined block would exit the enclosing
+				// function. Invoke the closure here to keep its return scope.
+				e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, "(|| "+body[braceIdx:]+")()")))
 			} else {
 				e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, "{ "+body+" }")))
 			}
@@ -1046,6 +1054,12 @@ func (e *RustEmitter) PostVisitIndexExprIndex(node *ast.IndexExpr, indent int) {
 	idxNode.Kind = KindExpr
 	e.fs.AddTree(idxNode)
 	e.lastIndexKeyCode = idxNode.Serialize()
+	if e.inAssignLhs {
+		if e.lhsIndices == nil {
+			e.lhsIndices = make(map[*ast.IndexExpr]string)
+		}
+		e.lhsIndices[node] = e.lastIndexKeyCode
+	}
 }
 
 func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {

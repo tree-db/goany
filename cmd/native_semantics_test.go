@@ -263,6 +263,8 @@ import "fmt"
 func main() {
 	var x uint64 = 0xffffffffffffffff
 	var lo uint64 = 1
+	var narrow uint8 = (1<<40 | 7) &^ (1<<40)
+	fmt.Println(int(narrow))
 	y := uint64(1<<40) &^ uint64(1)
 	fmt.Println(y)
 	z := uint32(0xffffffff) &^ uint32(1)
@@ -335,6 +337,15 @@ func main() {
 			fmt.Println(int(buf[j]))
 		}
 	}
+	a := []byte{7}
+	update := func() byte { a[0] = 9; return 2 }
+	copied := append(a, update())
+	fmt.Println(int(copied[0]))
+	fmt.Println(len(a))
+	updateSpread := func() []byte { a[0] = 11; return []byte{12} }
+	spread := append(a, updateSpread()...)
+	fmt.Println(int(spread[0]))
+	fmt.Println(len(a))
 	dst := []byte{33}
 	other := append(dst, 0, 255)
 	fmt.Println(len(dst))
@@ -369,7 +380,7 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
 		"cpp": func(t *testing.T, generated string) {
 			for _, appendForm := range []string{
-				`other\s*=\s*goany_append_bytes\(\s*std::tuple\s*\{\s*std::tuple\s*\{`,
+				`other\s*=\s*goany_append_bytes\(\s*std::tuple\s*\{\s*std::forward_as_tuple\(`,
 				`dst\s*=\s*goany_append_bytes_in_place\(`,
 				`converted\s*=\s*goany_append_bytes_in_place\(`,
 			} {
@@ -482,6 +493,43 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }
 
+func TestNativeRustMapKeyEvaluation(t *testing.T) {
+	const fixture = `package main
+
+import "fmt"
+
+func key(s string) string {
+	fmt.Println(s)
+	return s
+}
+
+func main() {
+	deep := make(map[string]map[string]map[string]int)
+	deep["a"] = make(map[string]map[string]int)
+	deep["a"]["b"] = make(map[string]int)
+	deep["a"]["c"] = make(map[string]int)
+	deep["a"]["b"]["existing"] = 5
+	k := "b"
+	change := func() int { k = "c"; return 9 }
+	deep["a"][k]["leaf"] = change()
+	fmt.Println(k)
+	fmt.Println(len(deep["a"]["b"]))
+	fmt.Println(len(deep["a"]["c"]))
+	deep[key("a")][key("b")][key("next")] = change()
+	fmt.Println(deep["a"]["b"]["next"])
+	slices := make(map[string][]int)
+	slices["first"] = []int{1}
+	slices[key("first")][0] = change()
+	fmt.Println(slices["first"][0])
+	nums := make(map[int]map[int]int)
+	nums[1] = make(map[int]int)
+	nums[1][2] = 3
+	fmt.Println(nums[1][2])
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
 func TestNativeJavaScriptAssignmentOrder(t *testing.T) {
 	const fixture = `package main
 
@@ -499,9 +547,20 @@ func main() {
 	x &^= reset()
 	values[0] &^= resetIndex()
 	s.Mask &^= resetField()
+	fmt.Println(s.Mask)
+	replace := func() uint32 { s = S{Mask: 11}; return 1 }
+	s.Mask &^= replace()
 	fmt.Println(x)
 	fmt.Println(values[0])
 	fmt.Println(s.Mask)
+	var a uint32 = 1
+	var b uint32 = 2
+	x = 0
+	x &= a | b
+	fmt.Println(x)
+	x = 7
+	x &^= a ^ b
+	fmt.Println(x)
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "js")
