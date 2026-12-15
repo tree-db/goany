@@ -143,12 +143,15 @@ func (v *BasePassVisitor) traverseExpression(expr ast.Expr, indent int) string {
 	case *ast.CompositeLit:
 		v.emitter.GetForestBuilder().AddVisitMarker(PreVisitCompositeLit)
 		v.emitter.PreVisitCompositeLit(e, indent)
-		v.emitter.GetForestBuilder().AddVisitMarker(PreVisitCompositeLitType)
-		v.emitter.PreVisitCompositeLitType(e.Type, indent)
-		v.traverseExpression(e.Type, indent)
-		v.emitter.GetForestBuilder().AddVisitMarker(PostVisitCompositeLitType)
-		v.emitter.PostVisitCompositeLitType(e.Type, indent)
-		v.emitter.GetForestBuilder().AutoCollect(PostVisitCompositeLitType)
+		// Nested literals can elide the type, as in [][]byte{{7}}.
+		if e.Type != nil {
+			v.emitter.GetForestBuilder().AddVisitMarker(PreVisitCompositeLitType)
+			v.emitter.PreVisitCompositeLitType(e.Type, indent)
+			v.traverseExpression(e.Type, indent)
+			v.emitter.GetForestBuilder().AddVisitMarker(PostVisitCompositeLitType)
+			v.emitter.PostVisitCompositeLitType(e.Type, indent)
+			v.emitter.GetForestBuilder().AutoCollect(PostVisitCompositeLitType)
+		}
 		v.emitter.GetForestBuilder().AddVisitMarker(PreVisitCompositeLitElts)
 		v.emitter.PreVisitCompositeLitElts(e.Elts, indent)
 		for i, elt := range e.Elts {
@@ -489,7 +492,10 @@ func (v *BasePassVisitor) traverseStmt(stmt ast.Stmt, indent int) {
 					for i := 0; i < len(valueSpec.Names); i++ {
 						v.emitter.GetForestBuilder().AddVisitMarker(PreVisitDeclStmtValueSpecType)
 						v.emitter.PreVisitDeclStmtValueSpecType(valueSpec, i, indent)
-						v.traverseExpression(valueSpec.Type, indent)
+						// An inferred local still needs its initializer visited.
+						if valueSpec.Type != nil {
+							v.traverseExpression(valueSpec.Type, indent)
+						}
 						v.emitter.GetForestBuilder().AddVisitMarker(PostVisitDeclStmtValueSpecType)
 						v.emitter.PostVisitDeclStmtValueSpecType(valueSpec, i, indent)
 						v.emitter.GetForestBuilder().AutoCollect(PostVisitDeclStmtValueSpecType)

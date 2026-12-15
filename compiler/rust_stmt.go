@@ -41,8 +41,8 @@ func (e *RustEmitter) PostVisitExprStmt(node *ast.ExprStmt, indent int) {
 
 func (e *RustEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	e.indent = indent
-	e.mapAssignVar = ""
-	e.mapAssignKey = ""
+	e.assignmentStack = append(e.assignmentStack, e.rustAssignment)
+	e.rustAssignment = rustAssignment{}
 
 	// Track LHS name for compound assignment clone insertion
 	switch node.Tok {
@@ -80,11 +80,13 @@ func (e *RustEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 
 func (e *RustEmitter) PreVisitAssignStmtLhsExpr(node ast.Expr, index int, indent int) {
 	e.inAssignLhs = true
+	clear(e.lhsIndices)
 }
 
 func (e *RustEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent int) {
 	e.inAssignLhs = false
-	lhsCode := e.fs.CollectText(string(PreVisitAssignStmtLhsExpr))
+	lhsNode := collectToNode(e.fs.CollectForest(string(PreVisitAssignStmtLhsExpr)))
+	lhsCode := lhsNode.Serialize()
 
 	if indexExpr, ok := node.(*ast.IndexExpr); ok {
 		if e.isMapTypeExpr(indexExpr.X) {
@@ -94,11 +96,15 @@ func (e *RustEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, inden
 			return
 		}
 	}
-	e.fs.AddLeaf(lhsCode, KindExpr, nil)
+	e.fs.AddTree(lhsNode)
 }
 
 func (e *RustEmitter) PostVisitAssignStmtLhs(node *ast.AssignStmt, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitAssignStmtLhs))
+	if node.Tok == token.AND_NOT_ASSIGN && len(tokens) == 1 {
+		e.fs.AddTree(tokens[0])
+		return
+	}
 	var lhsExprs []string
 	for _, t := range tokens {
 		if t.Serialize() != "" {
@@ -140,7 +146,10 @@ func (e *RustEmitter) PostVisitAssignStmtRhs(node *ast.AssignStmt, indent int) {
 func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	// Clean up move optimization tracking
 	defer func() {
-		e.compoundAssignLhsName = ""
+		last := len(e.assignmentStack) - 1
+		e.rustAssignment = e.assignmentStack[last]
+		e.assignmentStack[last] = rustAssignment{}
+		e.assignmentStack = e.assignmentStack[:last]
 		e.Opt.currentAssignLhsNames = nil
 		if len(e.Opt.currentCallArgIdentsStack) > 0 {
 			e.Opt.currentCallArgIdentsStack = e.Opt.currentCallArgIdentsStack[:len(e.Opt.currentCallArgIdentsStack)-1]
@@ -179,6 +188,17 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		}
 	}
 
+	// Map updates use a functional setter. Passing just the RHS for
+	// m[k] += x would silently discard the previous entry.
+	if node.Tok != token.ASSIGN && node.Tok != token.DEFINE && len(node.Lhs) == 1 && nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
+		unsupportedNativeOperator(e.pkg, node.TokPos, "Rust compound map assignments are unsupported")
+	}
+
+	if node.Tok == token.AND_NOT_ASSIGN {
+		e.emitBitClearAssign(node, tokens[0], tokens[1], ind)
+		return
+	}
+
 	tokStr := node.Tok.String()
 
 	// Local closure inlining for parameterless closures that capture mutable variables.
@@ -188,12 +208,11 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	if tokStr == ":=" && len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 		if funcLit, isFuncLit := node.Rhs[0].(*ast.FuncLit); isFuncLit {
 			hasParams := funcLit.Type.Params != nil && funcLit.Type.Params.NumFields() > 0
-			if !hasParams {
-				varName := exprToString(node.Lhs[0])
+			if ident, ok := node.Lhs[0].(*ast.Ident); ok && !hasParams && e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Defs[ident] != nil && e.canInlineLocalClosure(ident, funcLit) {
 				if e.localClosureBodies == nil {
-					e.localClosureBodies = make(map[string]string)
+					e.localClosureBodies = make(map[types.Object]string)
 				}
-				e.localClosureBodies[varName] = rhsStr
+				e.localClosureBodies[e.pkg.TypesInfo.Defs[ident]] = rhsStr
 				// Don't emit the assignment
 				e.fs.AddTree(IRTree(AssignStatement, KindStmt, Leaf(Identifier, "")))
 				return
@@ -205,7 +224,15 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	// Pattern: the LHS is a slice index, but the slice comes from a map access chain
 	if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 		if outerIdx, ok := node.Lhs[0].(*ast.IndexExpr); ok {
-			code := e.emitMapSliceAssign(outerIdx, rhsStr, ind)
+			if len(tokens) >= 2 {
+				for _, part := range collectMapIndexChain(outerIdx) {
+					if e.isMapTypeExpr(part.X) {
+						rhsStr = e.Opt.mapOperand(tokens[1])
+						break
+					}
+				}
+			}
+			code := e.emitMapSliceAssign(outerIdx, node.Rhs[0], rhsStr, ind)
 			if code != "" {
 				mapSliceNode := IRTree(AssignStatement, KindStmt, Leaf(Identifier, code))
 				mapSliceNode.OptMeta = &OptMeta{Kind: OptMapOp}
@@ -234,8 +261,8 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			if e.isMapTypeExpr(indexExpr.X) {
 				valName := exprToString(node.Lhs[0])
 				okName := exprToString(node.Lhs[1])
-				mapName := exprToString(indexExpr.X)
-				keyStr := exprToString(indexExpr.Index)
+				mapName := e.lastIndexXCode
+				keyStr := e.lastIndexKeyCode
 
 				mapGoType := e.getExprGoType(indexExpr.X)
 				keyCast := ""
@@ -248,13 +275,16 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 						keyIsStr = isRustStringKey(mapUnderlying.Key())
 						valType = e.qualifiedRustTypeName(mapUnderlying.Elem())
 						zeroVal = rustDefaultForRustType(valType)
+						if valType == "hmap::HashMap" {
+							zeroVal = rustEmptyMap(mapUnderlying.Elem())
+						}
 					}
 				}
 				var keyExpr string
 				if keyIsStr {
-					keyExpr = fmt.Sprintf("Rc::new(%s.clone())", keyStr)
+					keyExpr = fmt.Sprintf("Rc::new((%s).to_string())", keyStr)
 				} else {
-					keyExpr = fmt.Sprintf("Rc::new(%s%s)", keyStr, keyCast)
+					keyExpr = fmt.Sprintf("Rc::new((%s)%s)", keyStr, keyCast)
 				}
 
 				castExpr := ""
@@ -262,99 +292,44 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 					castExpr = fmt.Sprintf(".downcast_ref::<%s>().unwrap().clone()", valType)
 				}
 
-				mapRef := mapName + ".clone()"
-				mapOptMeta := &OptMeta{Kind: OptMapOp}
-				if tokStr == ":=" {
-					containsNode := IRTree(AssignStatement, KindStmt,
-						Leaf(WhiteSpace, ind),
-						LeafTag(Keyword, "let", TagRust),
-						Leaf(WhiteSpace, " "),
-						LeafTag(Keyword, "mut", TagRust),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, okName),
-						Leaf(WhiteSpace, " "),
-						Leaf(Assignment, "="),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, "hmap::hashMapContains("+mapRef+", "+keyExpr+")"),
-						Leaf(Semicolon, ";"),
-						Leaf(NewLine, "\n"),
-					)
-					containsNode.OptMeta = mapOptMeta
-					e.fs.AddTree(containsNode)
-					getNode := IRTree(AssignStatement, KindStmt,
-						Leaf(WhiteSpace, ind),
-						LeafTag(Keyword, "let", TagRust),
-						Leaf(WhiteSpace, " "),
-						LeafTag(Keyword, "mut", TagRust),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, valName),
-						Leaf(WhiteSpace, " "),
-						Leaf(Assignment, "="),
-						Leaf(WhiteSpace, " "),
-						Leaf(IfKeyword, "if"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, okName),
-						Leaf(WhiteSpace, " "),
-						Leaf(LeftBrace, "{"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, "hmap::hashMapGet("+mapRef+", "+keyExpr+")"+castExpr),
-						Leaf(WhiteSpace, " "),
-						Leaf(RightBrace, "}"),
-						Leaf(WhiteSpace, " "),
-						Leaf(ElseKeyword, "else"),
-						Leaf(WhiteSpace, " "),
-						Leaf(LeftBrace, "{"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, zeroVal),
-						Leaf(WhiteSpace, " "),
-						Leaf(RightBrace, "}"),
-						Leaf(Semicolon, ";"),
-						Leaf(NewLine, "\n"),
-					)
-					getNode.OptMeta = mapOptMeta
-					e.fs.AddTree(getNode)
-				} else {
-					containsNode := IRTree(AssignStatement, KindStmt,
-						Leaf(WhiteSpace, ind),
-						Leaf(Identifier, okName),
-						Leaf(WhiteSpace, " "),
-						Leaf(Assignment, "="),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, "hmap::hashMapContains("+mapRef+", "+keyExpr+")"),
-						Leaf(Semicolon, ";"),
-						Leaf(NewLine, "\n"),
-					)
-					containsNode.OptMeta = mapOptMeta
-					e.fs.AddTree(containsNode)
-					getNode := IRTree(AssignStatement, KindStmt,
-						Leaf(WhiteSpace, ind),
-						Leaf(Identifier, valName),
-						Leaf(WhiteSpace, " "),
-						Leaf(Assignment, "="),
-						Leaf(WhiteSpace, " "),
-						Leaf(IfKeyword, "if"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, okName),
-						Leaf(WhiteSpace, " "),
-						Leaf(LeftBrace, "{"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, "hmap::hashMapGet("+mapRef+", "+keyExpr+")"+castExpr),
-						Leaf(WhiteSpace, " "),
-						Leaf(RightBrace, "}"),
-						Leaf(WhiteSpace, " "),
-						Leaf(ElseKeyword, "else"),
-						Leaf(WhiteSpace, " "),
-						Leaf(LeftBrace, "{"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, zeroVal),
-						Leaf(WhiteSpace, " "),
-						Leaf(RightBrace, "}"),
-						Leaf(Semicolon, ";"),
-						Leaf(NewLine, "\n"),
-					)
-					getNode.OptMeta = mapOptMeta
-					e.fs.AddTree(getNode)
+				// A key call must run once even on a hit. Keep nontrivial map
+				// bases alive across both probes, including nested reads.
+				var setup strings.Builder
+				key := e.mapTemporary(indexExpr)
+				// Reuse the ordinary lookup's call ordering for both probes.
+				if plan, ok := e.lookups[indexExpr]; ok {
+					mapName, keyExpr = plan.base, plan.key
+					setup.WriteString(plan.setup)
 				}
+				if _, plain := indexExpr.X.(*ast.Ident); !plain {
+					base := e.mapTemporary(indexExpr)
+					fmt.Fprintf(&setup, "%slet %s = &(%s);\n", ind, base, mapName)
+					mapName = base
+				}
+				fmt.Fprintf(&setup, "%slet %s: Rc<dyn Any> = %s;\n", ind, key, keyExpr)
+				// Evaluate both probes before binding either result. In a
+				// nested scope either name can hide the input map or key.
+				present := e.mapTemporary(indexExpr)
+				ref := rustMapRead(mapName)
+				fmt.Fprintf(&setup, "%slet %s = hmap::hashMapContains(%s, %s.clone());\n", ind, present, ref, key)
+				lhs := []string{valName, okName}
+				prefix := ""
+				if tokStr == ":=" {
+					prefix = "let "
+					for i, name := range lhs {
+						if name != "_" {
+							lhs[i] = "mut " + name
+						}
+					}
+				}
+				value := "()"
+				if valName != "_" {
+					value = fmt.Sprintf("if %s { hmap::hashMapGet(%s, %s)%s } else { %s }", present, ref, key, castExpr, zeroVal)
+				}
+				fmt.Fprintf(&setup, "%s%s(%s, %s) = (%s, %s);\n", ind, prefix, lhs[0], lhs[1], value, present)
+				assignment := IRTree(AssignStatement, KindStmt, Leaf(Identifier, setup.String()))
+				assignment.OptMeta = &OptMeta{Kind: OptMapOp}
+				e.fs.AddTree(assignment)
 				return
 			}
 		}
@@ -714,6 +689,52 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			e.fs.AddTree(assignNode)
 		}
 	}
+}
+
+func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, ind string) {
+	if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
+		unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= map targets are unsupported")
+	}
+	if v, ok := exactInteger(e.pkg, node.Rhs[0]); ok {
+		rhs = Leaf(Identifier, v+rustMaskSuffix(e.getExprGoType(node.Lhs[0])))
+	}
+	target := ast.Unparen(node.Lhs[0])
+	if index, ok := target.(*ast.IndexExpr); ok {
+		if _, ok := ast.Unparen(index.X).(*ast.Ident); !ok {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= requires a direct slice or array variable for indexed targets")
+		}
+		lhs = unparenNativeTarget(lhs)
+		if lhs.Type != IndexExpression || len(lhs.Children) != 4 ||
+			lhs.Children[1].Type != LeftBracket || lhs.Children[3].Type != RightBracket {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= indexed assignment target is unsupported")
+		}
+		idx, mask := e.mapTemporary(index), e.mapTemporary(index)
+		first, second, pattern := lhs.Children[2], rhs, idx+", "+mask
+		if nativeDeferredIndex(e.pkg, index.Index) {
+			// Read the variable after a callback may have changed it.
+			first, second, pattern = rhs, first, mask+", "+idx
+		}
+		// Match scrutinee operands evaluate left to right, before names are
+		// bound. Delay the mutable index access until RHS evaluation ends.
+		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+			Leaf(WhiteSpace, ind),
+			Leaf(Identifier, "match ("),
+			first,
+			Leaf(Identifier, ", "),
+			second,
+			Leaf(Identifier, ") { ("+pattern+") => "),
+			lhs.Children[0],
+			Leaf(Identifier, "["+idx+"] &= !"+mask+" };"),
+			Leaf(NewLine, "\n"),
+		))
+		return
+	}
+	if _, ok := target.(*ast.Ident); !ok {
+		unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= requires an integer variable or direct slice or array element")
+	}
+	e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+		Leaf(WhiteSpace, ind), lhs, Leaf(Assignment, " &= !("), rhs,
+		Leaf(Identifier, ");"), Leaf(NewLine, "\n")))
 }
 
 // ============================================================
@@ -1305,7 +1326,8 @@ func (e *RustEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 	}
 
 	// Full for loop that doesn't match a range pattern: emit as loop with manual control
-	// Use __first_iter guard so that `continue` goes to top of loop which executes post
+	firstIter := e.mapTemporary(node)
+	// Use a fresh first-iteration guard so that `continue` goes to top of loop which executes post
 	// Pattern: { init; let mut __first = true; loop { if !__first { post; } __first = false; if !cond { break; } body; } }
 	if condCode == "" {
 		condCode = "true"
@@ -1334,7 +1356,7 @@ func (e *RustEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 		Leaf(WhiteSpace, " "),
 		LeafTag(Keyword, "mut", TagRust),
 		Leaf(WhiteSpace, " "),
-		Leaf(Identifier, "__first_iter"),
+		Leaf(Identifier, firstIter),
 		Leaf(WhiteSpace, " "),
 		Leaf(Assignment, "="),
 		Leaf(WhiteSpace, " "),
@@ -1353,7 +1375,7 @@ func (e *RustEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 			Leaf(IfKeyword, "if"),
 			Leaf(WhiteSpace, " "),
 			Leaf(UnaryOperator, "!"),
-			Leaf(Identifier, "__first_iter"),
+			Leaf(Identifier, firstIter),
 			Leaf(WhiteSpace, " "),
 			Leaf(LeftBrace, "{"),
 			Leaf(NewLine, "\n"),
@@ -1368,7 +1390,7 @@ func (e *RustEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 	}
 	children = append(children,
 		Leaf(WhiteSpace, ind8),
-		Leaf(Identifier, "__first_iter"),
+		Leaf(Identifier, firstIter),
 		Leaf(WhiteSpace, " "),
 		Leaf(Assignment, "="),
 		Leaf(WhiteSpace, " "),
@@ -1424,9 +1446,10 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 	}
 	loopVar := escapeRustKeyword(loopIdent.Name)
 
-	// Get start value — accept literals, identifiers, or other simple expressions
-	startVal := e.exprToRustCode(assignStmt.Rhs[0])
-	if startVal == "" {
+	// Keep the range shortcut for constant int bounds. A dynamic
+	// initializer must use the normal emitter, including checked shifts.
+	startVal, constantStart := exactInteger(e.pkg, assignStmt.Rhs[0])
+	if !constantStart || !types.Identical(e.pkg.TypesInfo.TypeOf(loopIdent), types.Typ[types.Int]) {
 		return IRNode{}
 	}
 
@@ -1440,10 +1463,42 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 		return IRNode{}
 	}
 
-	// Get end expression as code
-	// We need the end expression as a Rust string - reuse condCode's right side
-	endCode := e.exprToRustCode(condBin.Y)
-	if endCode == "" {
+	// A range takes a snapshot of its end. Use the condition-based
+	// lowering whenever the Go bound could change between iterations.
+	endCode, constantBound := exactInteger(e.pkg, condBin.Y)
+	if !constantBound {
+		return IRNode{}
+	}
+
+	// A Rust range ignores changes to its binding during the loop.
+	counter := e.pkg.TypesInfo.ObjectOf(loopIdent)
+	writesCounter := func(x ast.Expr) bool {
+		id, ok := ast.Unparen(x).(*ast.Ident)
+		return ok && e.pkg.TypesInfo.ObjectOf(id) == counter
+	}
+	modified := false
+	ast.Inspect(node.Body, func(n ast.Node) bool {
+		if modified {
+			return false
+		}
+		switch stmt := n.(type) {
+		case *ast.AssignStmt:
+			for _, target := range stmt.Lhs {
+				if writesCounter(target) {
+					modified = true
+					break
+				}
+			}
+		case *ast.IncDecStmt:
+			modified = writesCounter(stmt.X)
+		case *ast.RangeStmt:
+			modified = writesCounter(stmt.Key) || writesCounter(stmt.Value)
+		case *ast.UnaryExpr:
+			modified = stmt.Op == token.AND && writesCounter(stmt.X)
+		}
+		return !modified
+	})
+	if modified {
 		return IRNode{}
 	}
 
@@ -1544,59 +1599,6 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 	return IRNode{}
 }
 
-// exprToRustCode converts a simple AST expression to a Rust code string.
-func (e *RustEmitter) exprToRustCode(expr ast.Expr) string {
-	if lit, ok := expr.(*ast.BasicLit); ok {
-		return lit.Value
-	}
-	if ident, ok := expr.(*ast.Ident); ok {
-		return escapeRustKeyword(ident.Name)
-	}
-	// SelectorExpr: a.b
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		xCode := e.exprToRustCode(sel.X)
-		if xCode != "" {
-			return fmt.Sprintf("%s.%s", xCode, sel.Sel.Name)
-		}
-	}
-	if call, ok := expr.(*ast.CallExpr); ok {
-		// len() call
-		if fun, ok := call.Fun.(*ast.Ident); ok && fun.Name == "len" {
-			if len(call.Args) == 1 {
-				argCode := e.exprToRustCode(call.Args[0])
-				if argCode != "" {
-					// Check if argument is a string
-					argType := e.getExprGoType(call.Args[0])
-					if argType != nil {
-						if basic, ok := argType.Underlying().(*types.Basic); ok && basic.Kind() == types.String {
-							return fmt.Sprintf("%s.len() as i32", argCode)
-						}
-					}
-					return fmt.Sprintf("len(&%s.clone())", argCode)
-				}
-			}
-		}
-		// int() type cast
-		if fun, ok := call.Fun.(*ast.Ident); ok && fun.Name == "int" {
-			if len(call.Args) == 1 {
-				argCode := e.exprToRustCode(call.Args[0])
-				if argCode != "" {
-					return fmt.Sprintf("%s as i32", argCode)
-				}
-			}
-		}
-	}
-	// Binary expression: a + b, a - b, etc.
-	if bin, ok := expr.(*ast.BinaryExpr); ok {
-		xCode := e.exprToRustCode(bin.X)
-		yCode := e.exprToRustCode(bin.Y)
-		if xCode != "" && yCode != "" {
-			return fmt.Sprintf("%s %s %s", xCode, bin.Op.String(), yCode)
-		}
-	}
-	return ""
-}
-
 // ============================================================
 // Range Statements
 // ============================================================
@@ -1627,6 +1629,23 @@ func (e *RustEmitter) PostVisitRangeStmtX(node ast.Expr, indent int) {
 		t.Kind = KindExpr
 		e.fs.AddTree(t)
 	}
+}
+
+// rustSameBinding compares stable paths by object, so a shadowing
+// declaration or a write to a different instance is harmless.
+func rustSameBinding(info *types.Info, a, b ast.Expr) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	switch x := ast.Unparen(a).(type) {
+	case *ast.Ident:
+		y, ok := ast.Unparen(b).(*ast.Ident)
+		return ok && info.ObjectOf(x) != nil && info.ObjectOf(x) == info.ObjectOf(y)
+	case *ast.SelectorExpr:
+		y, ok := ast.Unparen(b).(*ast.SelectorExpr)
+		return ok && x.Sel.Name == y.Sel.Name && rustSameBinding(info, x.X, y.X)
+	}
+	return false
 }
 
 func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
@@ -1690,10 +1709,43 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		}
 		_ = keyCast
 		_ = keyIsStr
-		keysVar := fmt.Sprintf("_keys%d", e.rangeVarCounter)
-		loopIdx := fmt.Sprintf("_mi%d", e.rangeVarCounter)
-		e.rangeVarCounter++
-
+		rangeKey := e.mapTemporary(node.Body)
+		// Go skips entries removed before their turn. A body that can
+		// clear/delete needs a presence check even for a key-only range.
+		// Ordinary reads still perform just the value lookup.
+		mayRemove := false
+		// The map runtime models writes as replacement, so a later
+		// rebind cannot recover the original map's identity.
+		checkWrite := func(lhs ast.Expr) {
+			for x := ast.Unparen(node.X); x != nil; {
+				if rustSameBinding(e.pkg.TypesInfo, x, lhs) {
+					unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot rebind a ranged map or its owner during iteration")
+				}
+				field, ok := x.(*ast.SelectorExpr)
+				if !ok {
+					break
+				}
+				x = ast.Unparen(field.X)
+			}
+		}
+		ast.Inspect(node.Body, func(n ast.Node) bool {
+			switch stmt := n.(type) {
+			case *ast.CallExpr:
+				if id, ok := ast.Unparen(stmt.Fun).(*ast.Ident); ok && (id.Name == "delete" || id.Name == "clear") {
+					mayRemove = true
+				}
+			case *ast.AssignStmt:
+				for _, lhs := range stmt.Lhs {
+					checkWrite(lhs)
+				}
+			case *ast.RangeStmt:
+				if stmt.Tok == token.ASSIGN {
+					checkWrite(stmt.Key)
+					checkWrite(stmt.Value)
+				}
+			}
+			return true
+		})
 		castExpr := ""
 		if valType != "Rc<dyn Any>" {
 			castExpr = ".downcast_ref::<" + valType + ">().unwrap().clone()"
@@ -1704,7 +1756,26 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 			keyCastExpr = ".downcast_ref::<" + keyType + ">().unwrap().clone()"
 		}
 
-		mapKeysRef := xCode + ".clone()"
+		// A map binding or field can be updated by the loop. Borrow it only
+		// for each probe, before the body replaces its backing table.
+		// Capture computed sources once, including calls and indexed maps.
+		rangeMap := e.Opt.mapOperand(tokens[idx-1])
+		mapKeysRef := rustMapRead(rangeMap)
+		capture := ""
+		base := ast.Unparen(node.X)
+		for {
+			field, ok := base.(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			base = ast.Unparen(field.X)
+		}
+		id, simple := base.(*ast.Ident)
+		if !simple || keyCode == id.Name || valCode == id.Name {
+			temp := e.mapTemporary(node.Body)
+			capture = "let " + temp + " = " + mapKeysRef + ";"
+			mapKeysRef = temp
+		}
 		ind4 := ind + "    "
 		ind8 := ind + "        "
 		var children []IRNode
@@ -1712,54 +1783,15 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 			Leaf(WhiteSpace, ind),
 			Leaf(LeftBrace, "{"),
 			Leaf(NewLine, "\n"),
-			// let keysVar = hmap::hashMapKeys(mapKeysRef);
-			Leaf(WhiteSpace, ind4),
-			LeafTag(Keyword, "let", TagRust),
-			Leaf(WhiteSpace, " "),
-			Leaf(Identifier, keysVar),
-			Leaf(WhiteSpace, " "),
-			Leaf(Assignment, "="),
-			Leaf(WhiteSpace, " "),
-			Leaf(Identifier, "hmap::hashMapKeys("+mapKeysRef+")"),
-			Leaf(Semicolon, ";"),
-			Leaf(NewLine, "\n"),
-			// let mut loopIdx: i32 = 0;
-			Leaf(WhiteSpace, ind4),
-			LeafTag(Keyword, "let", TagRust),
-			Leaf(WhiteSpace, " "),
-			LeafTag(Keyword, "mut", TagRust),
-			Leaf(WhiteSpace, " "),
-			Leaf(Identifier, loopIdx),
-			Leaf(Colon, ":"),
-			Leaf(WhiteSpace, " "),
-			Leaf(TypeKeyword, "i32"),
-			Leaf(WhiteSpace, " "),
-			Leaf(Assignment, "="),
-			Leaf(WhiteSpace, " "),
-			Leaf(NumberLiteral, "0"),
-			Leaf(Semicolon, ";"),
-			Leaf(NewLine, "\n"),
-			// while (loopIdx as usize) < keysVar.len() {
-			Leaf(WhiteSpace, ind4),
-			Leaf(WhileKeyword, "while"),
-			Leaf(WhiteSpace, " "),
-			Leaf(LeftParen, "("),
-			Leaf(Identifier, loopIdx),
-			Leaf(WhiteSpace, " "),
-			LeafTag(Keyword, "as", TagRust),
-			Leaf(WhiteSpace, " "),
-			Leaf(TypeKeyword, "usize"),
-			Leaf(RightParen, ")"),
-			Leaf(WhiteSpace, " "),
-			Leaf(ComparisonOperator, "<"),
-			Leaf(WhiteSpace, " "),
-			Leaf(Identifier, keysVar),
-			Leaf(Dot, "."),
-			Leaf(Identifier, "len()"),
-			Leaf(WhiteSpace, " "),
-			Leaf(LeftBrace, "{"),
-			Leaf(NewLine, "\n"),
 		)
+		if capture != "" {
+			children = append(children, Leaf(WhiteSpace, ind4), Leaf(Identifier, capture), Leaf(NewLine, "\n"))
+		}
+		// Iterating the owned key snapshot advances even on continue.
+		children = append(children, Leaf(WhiteSpace, ind4), Leaf(Identifier, "for "+rangeKey+" in hmap::hashMapKeys("+mapKeysRef+") {"), Leaf(NewLine, "\n"))
+		if mayRemove {
+			children = append(children, Leaf(WhiteSpace, ind8), Leaf(Identifier, "if !hmap::hashMapContains("+mapKeysRef+", "+rangeKey+".clone()) { continue; }"), Leaf(NewLine, "\n"))
+		}
 		if keyCode != "_" && keyCode != "" {
 			children = append(children,
 				Leaf(WhiteSpace, ind8),
@@ -1771,7 +1803,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Assignment, "="),
 				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, keysVar+"["+loopIdx+" as usize].clone()"+keyCastExpr),
+				Leaf(Identifier, rangeKey+".clone()"+keyCastExpr),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)
@@ -1787,7 +1819,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Assignment, "="),
 				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "hmap::hashMapGet(&"+xCode+", "+keysVar+"["+loopIdx+" as usize].clone())"+castExpr),
+				Leaf(Identifier, "hmap::hashMapGet("+mapKeysRef+", "+rangeKey+")"+castExpr),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)
@@ -1796,15 +1828,6 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		children = append(children,
 			Leaf(WhiteSpace, ind8),
 			bodyNode,
-			Leaf(NewLine, "\n"),
-			// loopIdx += 1;
-			Leaf(WhiteSpace, ind8),
-			Leaf(Identifier, loopIdx),
-			Leaf(WhiteSpace, " "),
-			Leaf(ArithmeticOperator, "+="),
-			Leaf(WhiteSpace, " "),
-			Leaf(NumberLiteral, "1"),
-			Leaf(Semicolon, ";"),
 			Leaf(NewLine, "\n"),
 			Leaf(WhiteSpace, ind4),
 			Leaf(RightBrace, "}"),
@@ -2162,4 +2185,82 @@ func (e *RustEmitter) PreVisitBranchStmt(node *ast.BranchStmt, indent int) {
 			Leaf(NewLine, "\n"),
 		))
 	}
+}
+
+// Inlining a closure at a use site with a shadowed capture would silently
+// rebind the name. Keep the original declaration whenever bindings differ.
+func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) bool {
+	info := e.pkg.TypesInfo
+	captures := map[types.Object]bool{}
+	var collect func(ast.Node) bool
+	collect = func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			// Only the receiver or package is resolved in lexical scope.
+			ast.Inspect(sel.X, collect)
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok {
+			obj := info.Uses[id]
+			if obj != nil && obj.Parent() != nil && (obj.Pos() < lit.Pos() || obj.Pos() > lit.End()) {
+				// Expanding an earlier closure embeds all of its free names
+				// here, including captures of further expanded closures.
+				if nested, ok := e.localClosureCaptures[obj]; ok {
+					for outer := range nested {
+						captures[outer] = true
+					}
+				} else {
+					captures[obj] = true
+				}
+			}
+		}
+		return true
+	}
+	ast.Inspect(lit.Body, collect)
+	// Only direct calls have an expression substitution. A value use
+	// needs the original binding. Distinct Rust closure types cannot
+	// be reassigned safely by the current backend.
+	calls := map[*ast.Ident]bool{}
+	for _, file := range e.pkg.Syntax {
+		if name.Pos() < file.Pos() || name.Pos() > file.End() {
+			continue
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if id, ok := ast.Unparen(x.Fun).(*ast.Ident); ok && info.Uses[id] == info.Defs[name] {
+					calls[id] = true
+				}
+			case *ast.AssignStmt:
+				for _, lhs := range x.Lhs {
+					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && info.Uses[id] == info.Defs[name] {
+						unsupportedNativeOperator(e.pkg, id.Pos(), "Rust cannot reassign a local closure")
+					}
+				}
+			}
+			return true
+		})
+	}
+	for use, obj := range info.Uses {
+		if obj != info.Defs[name] {
+			continue
+		}
+		if !calls[use] {
+			return false
+		}
+		scope := e.pkg.Types.Scope().Innermost(use.Pos())
+		if scope == nil {
+			return false
+		}
+		for capture := range captures {
+			_, bound := scope.LookupParent(capture.Name(), use.Pos())
+			if bound != capture {
+				return false
+			}
+		}
+	}
+	if e.localClosureCaptures == nil {
+		e.localClosureCaptures = make(map[types.Object]map[types.Object]bool)
+	}
+	e.localClosureCaptures[info.Defs[name]] = captures
+	return true
 }

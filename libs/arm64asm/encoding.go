@@ -438,7 +438,8 @@ func encodeMov(ops []Operand, nops int) ([]byte, string) {
 		}
 		if imm < 0 && imm >= -65536 {
 			// MOVN: encode ~imm
-			notImm := ^imm
+			// Within this range -1-imm is the exact complemented 16-bit field.
+			notImm := -1 - imm
 			if sf == 0 {
 				notImm = notImm & 0xFFFF
 			}

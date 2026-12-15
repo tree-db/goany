@@ -678,3 +678,26 @@ This provides a browser environment for graphics applications using the canvas A
 | Return multiple values           | Tuple of copies       | Array `[a, b]`                   |
 | Integer division                 | Truncates to int      | `| 0` for truncation             |
 | String indexing                  | Returns byte (number) | `.charCodeAt(i)` (number)        |
+
+### Integer bit clear
+
+The JavaScript backend supports `&^` and `&^=` on Go's 8-, 16-, and
+32-bit integer types, including named types with one of those underlying
+types. It preserves unsigned 32-bit results through the high bit and
+supports variable, field, and slice element targets for compound updates.
+A direct slice lookup such as `m["k"][0] *= 2` can update the returned
+slice when the index and right-hand side are pure. Direct map element
+updates, callbacks in those slice updates and wider runtime operands are reported at the Go
+operator position.
+
+Machine-width and 64-bit bit clears and complements are accepted only as constants
+within the safe integer range of JavaScript Number. This check also applies
+to intermediate results, even if a later operation would reduce their size.
+
+### Float32 arithmetic
+
+JavaScript `Number` is double precision. The backend uses `Math.fround`
+for runtime Go `float32` conversions, addition, subtraction,
+multiplication, division, and the corresponding compound assignments.
+A float32 dot product rounds both the product and the running sum.
+Float64 arithmetic continues to use ordinary JavaScript numbers.

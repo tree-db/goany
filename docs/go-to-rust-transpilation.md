@@ -987,3 +987,32 @@ This prevents Rust "use of moved value" errors when a variable is consumed by a 
 | Assign variable                  | Copy                  | `.clone()` for non-Copy types    |
 | Range loop collection            | Iteration             | `.clone()` on collection         |
 | String literal                   | Value                 | `.to_string()`                   |
+
+### Integer bit clear
+
+Go's `x &^ y` becomes `x & !y`. Compound `&^=` supports integer variables
+and direct slice or array elements, with index calls evaluated before calls on the
+right-hand side. Pure indices such as `i` are read after the right-hand
+side, so a callback can change which element is updated. Other compound targets are reported at the Go operator
+position.
+
+Counted loops with a dynamic bound such as `i < n &^ 1` recheck the
+condition on each iteration. Only constant bounds can use the integer
+range shortcut. For indexed compound assignment, generated match bindings
+avoid shadowing the slice identifier.
+
+### Map updates
+
+Map reads borrow the map in both reference modes. Writes replace the
+map with the result of a setter. Compound map assignments such as
+`m[k] += x` are rejected at the operator. For simple keys and values,
+use an explicit read, compute the new value, and assign it to the key.
+
+Map range takes a snapshot of keys and looks up values during iteration.
+Direct calls to clear or delete in the loop cause removed keys to be
+skipped. Replacing the ranged map or its owner is unsupported. The
+functional runtime does not preserve shared map identity through aliases.
+
+The emitter only substitutes parameterless local closure bodies at direct
+calls. Taking the closure as a value keeps the binding. Reassigning that
+binding is unsupported because distinct Rust closures have distinct types.

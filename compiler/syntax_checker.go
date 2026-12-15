@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"os"
 	"strings"
 
@@ -76,6 +77,61 @@ func (sc *SyntaxChecker) PreVisitPackage(pkg *packages.Package, indent int) {
 }
 
 // --- Unsupported Go constructs ---
+
+// A declaration implemented in assembly has a typed nil *ast.BlockStmt.
+// Report it before the common visitor attempts to walk the body.
+func (sc *SyntaxChecker) PreVisitFuncDecl(fn *ast.FuncDecl, indent int) {
+	if fn.Body == nil {
+		sc.reportSyntaxError(fn.Pos(), "external declaration", fn.Name.Name+" requires a Go body for program translation.")
+	}
+}
+
+// Pointer lowering propagates pools within one package. An imported call
+// cannot supply the callee's pool or unpack the extra return value.
+func (sc *SyntaxChecker) PreVisitCallExpr(call *ast.CallExpr, indent int) {
+	var id *ast.Ident
+	callee := ast.Unparen(call.Fun)
+	switch f := callee.(type) {
+	case *ast.IndexExpr:
+		callee = ast.Unparen(f.X)
+	case *ast.IndexListExpr:
+		callee = ast.Unparen(f.X)
+	}
+	switch f := callee.(type) {
+	case *ast.Ident:
+		id = f
+	case *ast.SelectorExpr:
+		id = f.Sel
+	default:
+		return
+	}
+	fn, ok := sc.pkg.TypesInfo.Uses[id].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg() == sc.pkg.Types {
+		return
+	}
+	dep := sc.pkg.Imports[fn.Pkg().Path()]
+	if dep == nil {
+		// A method can belong to a package reached only through its receiver.
+		packages.Visit([]*packages.Package{sc.pkg}, func(p *packages.Package) bool {
+			if p.Types == fn.Pkg() {
+				dep = p
+			}
+			return dep == nil
+		}, nil)
+	}
+	if dep == nil || dep.Module == nil || strings.HasPrefix(dep.Module.Path, "runtime/") {
+		return
+	}
+	sig, ok := sc.pkg.TypesInfo.TypeOf(call.Fun).(*types.Signature)
+	if !ok {
+		return
+	}
+	for i := 0; i < sig.Results().Len(); i++ {
+		if _, ptr := sig.Results().At(i).Type().Underlying().(*types.Pointer); ptr {
+			sc.reportSyntaxError(call.Pos(), "imported pointer result", fn.FullName()+" returns a pointer across a package boundary. Pointer pools are package-local.")
+		}
+	}
+}
 
 func (sc *SyntaxChecker) PreVisitGoStmt(node *ast.GoStmt, indent int) {
 	sc.reportSyntaxError(node.Pos(), "unsupported construct",

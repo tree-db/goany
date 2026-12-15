@@ -3,17 +3,40 @@ package compiler
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
+	"go/token"
 	"go/types"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	goanyrt "goany/runtime"
 
 	"golang.org/x/tools/go/packages"
 )
+
+// Carry the separate setup and read parts through m[f()][g()]. All key
+// calls must finish before looking up an inner map that a later call can
+// modify. Keeping the parts separate also avoids parsing emitted Rust.
+type rustMapLookup struct {
+	setup, base, key, read string
+}
+
+// A function literal inside an assignment can contain assignments of its
+// own. Each needs independent target expressions until its RHS is complete.
+type rustAssignment struct {
+	lookups               map[*ast.IndexExpr]rustMapLookup
+	lastIndexXCode        string
+	lastIndexKeyCode      string
+	mapAssignVar          string
+	mapAssignKey          string
+	lhsIndices            map[*ast.IndexExpr]string
+	inAssignLhs           bool   // true when visiting LHS of assignment
+	compoundAssignLhsName string // set when visiting RHS of compound assign (for .clone() insertion)
+}
 
 // RustEmitter implements the Emitter interface using a shift/reduce IRForestBuilder
 // architecture for Rust code generation.
@@ -32,11 +55,9 @@ type RustEmitter struct {
 	indent         int
 	numFuncResults int
 	// Map assignment detection
-	lastIndexXCode   string
-	lastIndexKeyCode string
-	mapAssignVar     string
-	mapAssignKey     string
-	structKeyTypes   map[string]string
+	rustAssignment
+	assignmentStack []rustAssignment
+	structKeyTypes  map[string]string
 	// For loop components (stacks for nesting)
 	forInitStack []string
 	forCondStack []string
@@ -54,21 +75,20 @@ type RustEmitter struct {
 	ifBodyNodes []IRNode
 	ifElseNodes []IRNode
 	// Rust-specific
-	forwardDecl      bool
-	nestedMapCounter int
-	typeAliasMap     map[string]string
-	aliases          map[string]Alias
-	currentAliasName string
-	funcReturnType      types.Type
-	savedFuncRetTypes   []types.Type // stack for nested closures
-	rangeVarCounter     int
-	inAssignLhs         bool   // true when visiting LHS of assignment
-	compoundAssignLhsName string // set when visiting RHS of compound assign (for .clone() insertion)
-	callExprArgDepth    int  // >0 when inside a call expression argument
-	compositeLitDepth   int  // >0 when inside a composite literal (struct/slice init)
-	localClosureBodies  map[string]string // maps local closure variable names to their body code
-	outputPath          string
-	outputs             []OutputEntry
+	forwardDecl          bool
+	nestedMapCounter     int
+	typeAliasMap         map[string]string
+	aliases              map[string]Alias
+	currentAliasName     string
+	funcReturnType       types.Type
+	savedFuncRetTypes    []types.Type // stack for nested closures
+	rangeVarCounter      int
+	callExprArgDepth     int // >0 when inside a call expression argument
+	compositeLitDepth    int // >0 when inside a composite literal (struct/slice init)
+	localClosureCaptures map[types.Object]map[types.Object]bool
+	localClosureBodies   map[types.Object]string // source declaration to complete typed closure
+	outputPath           string
+	outputs              []OutputEntry
 }
 
 func (e *RustEmitter) SetFile(file *os.File) { e.file = file }
@@ -136,12 +156,73 @@ func collectMapIndexChain(expr ast.Expr) []*ast.IndexExpr {
 	return chain
 }
 
+// Evaluate calls in index expressions from left to right before RHS calls.
+// The Go compiler may load ordinary variable keys after those calls. Delay
+// extracting maps until then so a changed variable selects the right entry.
+func (e *RustEmitter) prepareMapWrite(sb *strings.Builder, ind string, chain []*ast.IndexExpr, rhs ast.Expr, code string) string {
+	for _, idx := range chain {
+		if !nativeDeferredIndex(e.pkg, idx.Index) {
+			name := e.mapTemporary(idx)
+			value := e.lhsIndices[idx]
+			// An indexed string is a place on the assignment LHS. Own
+			// its contents before an RHS call can modify its storage.
+			if t := e.getExprGoType(idx.Index); t != nil && isRustStringKey(t) {
+				value = "(" + value + ").to_string()"
+			}
+			fmt.Fprintf(sb, "%slet %s = %s;\n", ind, name, value)
+			e.lhsIndices[idx] = name
+		}
+	}
+	if !nativeDeferredIndex(e.pkg, rhs) {
+		name := e.mapTemporary(rhs)
+		fmt.Fprintf(sb, "%slet %s = %s;\n", ind, name, code)
+		return name
+	}
+	return code
+}
+
+// Capture the emitted Rust key exactly once. Reading it again during
+// writeback can run a call twice or use a different value after the RHS.
+func (e *RustEmitter) captureMapKey(sb *strings.Builder, ind string, idx *ast.IndexExpr, key types.Type) string {
+	value := e.lhsIndices[idx]
+	if value == "" {
+		unsupportedNativeOperator(e.pkg, idx.Pos(), "Rust map assignment requires an emitted key")
+	}
+	if isRustStringKey(key) {
+		value = "(" + value + ").to_string()"
+	} else {
+		value = "(" + value + ")" + getRustKeyCast(key)
+	}
+	name := e.mapTemporary(idx)
+	fmt.Fprintf(sb, "%slet %s: Rc<dyn Any> = Rc::new(%s);\n", ind, name, value)
+	return name + ".clone()"
+}
+
+func (e *RustEmitter) mapTemporary(at ast.Node) string {
+	scope := e.pkg.Types.Scope().Innermost(at.Pos())
+	for {
+		e.nestedMapCounter++
+		name := fmt.Sprintf("__goany_map_%d", e.nestedMapCounter)
+		if scope == nil {
+			return name
+		}
+		// Include the names introduced by the surrounding :=. They are
+		// not visible at the RHS in Go, but can shadow a temporary between
+		// the two Rust probes for a comma-ok map lookup.
+		if _, obj := scope.LookupParent(name, token.NoPos); obj == nil {
+			return name
+		}
+	}
+}
+
 // emitMapSliceAssign handles map-chain-then-slice assignments like:
-//   map[key][sliceIdx] = value
-//   map[k1][k2][sliceIdx] = value
+//
+//	map[key][sliceIdx] = value
+//	map[k1][k2][sliceIdx] = value
+//
 // It generates extract-modify-put-back code.
 // Returns the generated code or "" if the pattern doesn't match.
-func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string, ind string) string {
+func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhs ast.Expr, rhsStr string, ind string) string {
 	// Collect the full index chain from LHS
 	chain := collectMapIndexChain(outerIdx)
 	if len(chain) < 2 {
@@ -178,11 +259,11 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 	rootMapExpr := chain[0].X
 	rootMapName := exprToString(rootMapExpr)
 
+	var sb strings.Builder
+	rhsStr = e.prepareMapWrite(&sb, ind, chain, rhs, rhsStr)
 	type mapLevel struct {
-		mapExpr  ast.Expr // the map expression
-		keyStr   string   // the key as string
-		keyExpr  string   // Rc::new(...) key expression
-		valType  string   // Rust type of the value
+		keyExpr string
+		valType string
 	}
 
 	var levels []mapLevel
@@ -197,21 +278,9 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 		if !ok {
 			return ""
 		}
-		keyCast := getRustKeyCast(mapUnderlying.Key())
-		keyIsStr := isRustStringKey(mapUnderlying.Key())
-		keyStr := exprToString(idx.Index)
-		var keyExpr string
-		if keyIsStr {
-			keyExpr = fmt.Sprintf("Rc::new(%s.to_string())", keyStr)
-		} else {
-			keyExpr = fmt.Sprintf("Rc::new(%s%s)", keyStr, keyCast)
-		}
-		valType := e.qualifiedRustTypeName(mapUnderlying.Elem())
 		levels = append(levels, mapLevel{
-			mapExpr: currentExpr,
-			keyStr:  keyStr,
-			keyExpr: keyExpr,
-			valType: valType,
+			keyExpr: e.captureMapKey(&sb, ind, idx, mapUnderlying.Key()),
+			valType: e.qualifiedRustTypeName(mapUnderlying.Elem()),
 		})
 		currentExpr = idx // advance to the result type
 	}
@@ -222,23 +291,22 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 	// Collect all trailing slice indices (there may be more than one, e.g. map[k][0][1])
 	var sliceIndices []string
 	for i := mapCount; i < len(chain); i++ {
-		sliceIndices = append(sliceIndices, exprToString(chain[i].Index))
+		name := e.mapTemporary(chain[i])
+		fmt.Fprintf(&sb, "%slet %s = %s;\n", ind, name, e.lhsIndices[chain[i]])
+		sliceIndices = append(sliceIndices, name)
 	}
 
-	e.nestedMapCounter++
-	sliceTempVar := fmt.Sprintf("__temp_%d", e.nestedMapCounter)
-
-	var sb strings.Builder
+	sliceTempVar := e.mapTemporary(outerIdx)
 
 	// Build the hashMapGet chain to read the slice
-	getExpr := fmt.Sprintf("%s.clone()", rootMapName)
+	getExpr := rootMapName
 	for i, lvl := range levels {
 		castType := "hmap::HashMap"
 		if i == len(levels)-1 {
 			castType = sliceType
 		}
 		innerGetExpr := fmt.Sprintf("hmap::hashMapGet(%s, %s).downcast_ref::<%s>().unwrap().clone()",
-			getExpr, lvl.keyExpr, castType)
+			rustMapRead(getExpr), lvl.keyExpr, castType)
 		getExpr = innerGetExpr
 	}
 	sb.WriteString(fmt.Sprintf("%slet mut %s = %s;\n", ind, sliceTempVar, getExpr))
@@ -260,13 +328,12 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 		// Multi-level: extract each intermediate map, modify, write back
 		tempVars := make([]string, len(levels))
 		// Extract maps from outermost to one-before-innermost
-		extractExpr := fmt.Sprintf("%s.clone()", rootMapName)
+		extractExpr := rustMapRead(rootMapName)
 		for i := 0; i < len(levels)-1; i++ {
-			e.nestedMapCounter++
-			tempVars[i] = fmt.Sprintf("__temp_%d", e.nestedMapCounter)
+			tempVars[i] = e.mapTemporary(outerIdx)
 			sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<hmap::HashMap>().unwrap().clone();\n",
 				ind, tempVars[i], extractExpr, levels[i].keyExpr))
-			extractExpr = fmt.Sprintf("%s.clone()", tempVars[i])
+			extractExpr = rustMapRead(tempVars[i])
 		}
 		// Set slice into innermost map
 		innermostMap := tempVars[len(levels)-2]
@@ -286,6 +353,33 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 	return sb.String()
 }
 
+// An unsuffixed literal in Rc<dyn Any> would default to i32 or f64.
+// Give the expression its checked element type before erasing it.
+func (e *RustEmitter) typedMapValue(elem types.Type, expr ast.Expr, code string) string {
+	if b, ok := elem.Underlying().(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsFloat) != 0 {
+		name := getRustValueTypeCast(b)
+		if b.Kind() == types.Uint {
+			name = "u32"
+		}
+		// Untyped Go constants can have a different default type in their
+		// Rust declarations. Materialize the checked value at the use site.
+		if v := e.pkg.TypesInfo.Types[expr].Value; v != nil {
+			if b.Info()&types.IsInteger != 0 {
+				return "(" + constant.ToInt(v).ExactString() + name + ")"
+			}
+			if b.Kind() == types.Float32 {
+				f, _ := constant.Float32Val(v)
+				return "(" + strconv.FormatFloat(float64(f), 'g', -1, 32) + name + ")"
+			}
+			f, _ := constant.Float64Val(v)
+			return "(" + strconv.FormatFloat(f, 'g', -1, 64) + name + ")"
+		}
+		tmp := e.mapTemporary(expr)
+		return "{ let " + tmp + ": " + name + " = " + code + "; " + tmp + " }"
+	}
+	return code
+}
+
 // emitMapAssign generates code for all map assignment patterns.
 // Handles: simple m[k]=v, nested map-of-maps m[k1][k2]=v, and mixed chains like map[k][sliceIdx][k2]=v.
 func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind string) string {
@@ -293,14 +387,16 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 
 	// Get the key info for the outermost (final) map access
 	mapGoType := e.getExprGoType(outerIdxExpr.X)
-	keyCast := ""
-	keyIsStr := false
-	if mapGoType != nil {
-		if mapUnderlying, ok := mapGoType.Underlying().(*types.Map); ok {
-			keyCast = getRustKeyCast(mapUnderlying.Key())
-			keyIsStr = isRustStringKey(mapUnderlying.Key())
-		}
+	if mapGoType == nil {
+		unsupportedNativeOperator(e.pkg, outerIdxExpr.Pos(), "Rust map assignment requires a typed target")
 	}
+	mapUnderlying, ok := mapGoType.Underlying().(*types.Map)
+	if !ok {
+		unsupportedNativeOperator(e.pkg, outerIdxExpr.Pos(), "Rust map assignment requires a map target")
+	}
+	rhsStr = e.typedMapValue(mapUnderlying.Elem(), node.Rhs[0], rhsStr)
+	keyCast := getRustKeyCast(mapUnderlying.Key())
+	keyIsStr := isRustStringKey(mapUnderlying.Key())
 	var keyExpr string
 	if keyIsStr {
 		keyExpr = fmt.Sprintf("Rc::new(%s.clone())", e.mapAssignKey)
@@ -311,8 +407,12 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 	// Collect the full chain of IndexExprs from the LHS
 	chain := collectMapIndexChain(outerIdxExpr)
 	if len(chain) <= 1 {
-		// Simple case: m[k] = v
-		return fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s.clone()));\n",
+		// A key or RHS call may write to the same map. Evaluate calls
+		// before copying the destination for the functional update.
+		var setup strings.Builder
+		rhsStr = e.prepareMapWrite(&setup, ind, chain, node.Rhs[0], rhsStr)
+		keyExpr = e.captureMapKey(&setup, ind, outerIdxExpr, mapUnderlying.Key())
+		return setup.String() + fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s.clone()));\n",
 			ind, e.mapAssignVar, e.mapAssignVar, keyExpr, rhsStr)
 	}
 
@@ -347,32 +447,21 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 			ind, e.mapAssignVar, e.mapAssignVar, keyExpr, rhsStr)
 	}
 
-	// Get the root map's key info
-	rootKeyCast := getRustKeyCast(rootMapUnderlying.Key())
-	rootKeyIsStr := isRustStringKey(rootMapUnderlying.Key())
-	rootKey := exprToString(chain[rootMapIdx].Index)
-	var rootKeyExpr string
-	if rootKeyIsStr {
-		rootKeyExpr = fmt.Sprintf("Rc::new(%s.clone())", rootKey)
-	} else {
-		rootKeyExpr = fmt.Sprintf("Rc::new(%s%s)", rootKey, rootKeyCast)
-	}
-
-	// Extract the value type from root map
-	rootValType := e.qualifiedRustTypeName(rootMapUnderlying.Elem())
-
-	e.nestedMapCounter++
-	tempVar := fmt.Sprintf("__temp_%d", e.nestedMapCounter)
-
 	var sb strings.Builder
+	rhsStr = e.prepareMapWrite(&sb, ind, chain, node.Rhs[0], rhsStr)
+	keyExpr = e.captureMapKey(&sb, ind, outerIdxExpr, mapUnderlying.Key())
+	rootKeyExpr := e.captureMapKey(&sb, ind, chain[rootMapIdx], rootMapUnderlying.Key())
+	rootValType := e.qualifiedRustTypeName(rootMapUnderlying.Elem())
+	tempVar := e.mapTemporary(outerIdxExpr)
 
 	// Extract from root map
-	rootMapRef := rootMapName + ".clone()"
+	rootMapRef := rustMapRead(rootMapName)
 	sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<%s>().unwrap().clone();\n",
 		ind, tempVar, rootMapRef, rootKeyExpr, rootValType))
 
 	// Build the intermediate index chain between root and the final map assign
 	// For chain[rootMapIdx+1 .. len(chain)-1], apply indices to tempVar
+	var writeBack []string
 	indexPrefix := tempVar
 	for i := rootMapIdx + 1; i < len(chain)-1; i++ {
 		idx := chain[i]
@@ -381,27 +470,20 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 			intermMapGoType := e.getExprGoType(idx.X)
 			if intermMapGoType != nil {
 				if intermMapUnderlying, ok := intermMapGoType.Underlying().(*types.Map); ok {
-					intermKeyCast := getRustKeyCast(intermMapUnderlying.Key())
-					intermKeyIsStr := isRustStringKey(intermMapUnderlying.Key())
-					intermKey := exprToString(idx.Index)
-					var intermKeyExpr string
-					if intermKeyIsStr {
-						intermKeyExpr = fmt.Sprintf("Rc::new(%s.clone())", intermKey)
-					} else {
-						intermKeyExpr = fmt.Sprintf("Rc::new(%s%s)", intermKey, intermKeyCast)
-					}
+					intermKeyExpr := e.captureMapKey(&sb, ind, idx, intermMapUnderlying.Key())
 					intermValType := e.qualifiedRustTypeName(intermMapUnderlying.Elem())
-					e.nestedMapCounter++
-					innerTemp := fmt.Sprintf("__temp_%d", e.nestedMapCounter)
-					intermMapRef := indexPrefix + ".clone()"
+					innerTemp := e.mapTemporary(idx)
+					intermMapRef := rustMapRead(indexPrefix)
 					sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<%s>().unwrap().clone();\n",
 						ind, innerTemp, intermMapRef, intermKeyExpr, intermValType))
+					writeBack = append(writeBack, fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s));\n", ind, indexPrefix, indexPrefix, intermKeyExpr, innerTemp))
 					indexPrefix = innerTemp
 				}
 			}
 		} else {
 			// Slice index on the temp
-			sliceIdx := exprToString(idx.Index)
+			sliceIdx := e.mapTemporary(idx)
+			fmt.Fprintf(&sb, "%slet %s = %s;\n", ind, sliceIdx, e.lhsIndices[idx])
 			indexPrefix = fmt.Sprintf("%s[%s as usize]", indexPrefix, sliceIdx)
 		}
 	}
@@ -412,7 +494,9 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 
 	// Write back: propagate temp vars to root
 	// We need to write back all intermediate temps and finally the root
-	// For now, just write back the root
+	for i := len(writeBack) - 1; i >= 0; i-- {
+		sb.WriteString(writeBack[i])
+	}
 	sb.WriteString(fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s));\n",
 		ind, rootMapName, rootMapName, rootKeyExpr, tempVar))
 
@@ -535,40 +619,56 @@ func (e *RustEmitter) needsFieldClone(fieldType types.Type, val string) bool {
 	return true
 }
 
+func rustBasicKeyTypeConst(kind types.BasicKind) int {
+	switch kind {
+	case types.String:
+		return 1
+	case types.Int:
+		return 2
+	case types.Bool:
+		return 3
+	case types.Int8:
+		return 4
+	case types.Int16:
+		return 5
+	case types.Int32:
+		return 6
+	case types.Int64:
+		return 7
+	case types.Uint8:
+		return 8
+	case types.Uint16:
+		return 9
+	case types.Uint32:
+		return 10
+	case types.Uint64:
+		return 11
+	case types.Float32:
+		return 12
+	case types.Float64:
+		return 13
+	}
+	return 1
+}
+
+// A missing map element of map type reads like an empty map. Preserve the
+// inner key tag so subsequent lookups accept the correct Rust key type.
+func rustEmptyMap(t types.Type) string {
+	key := t.Underlying().(*types.Map).Key().Underlying()
+	tag := 100
+	if basic, ok := key.(*types.Basic); ok {
+		tag = rustBasicKeyTypeConst(basic.Kind())
+	}
+	return fmt.Sprintf("hmap::newHashMap(%d)", tag)
+}
+
 // getMapKeyTypeConst returns the integer constant for a map's key type.
 func (e *RustEmitter) getMapKeyTypeConst(mapType *ast.MapType) int {
 	if ident, ok := mapType.Key.(*ast.Ident); ok {
 		if e.pkg != nil && e.pkg.TypesInfo != nil {
 			if tv, ok2 := e.pkg.TypesInfo.Types[ident]; ok2 && tv.Type != nil {
 				if basic, isBasic := tv.Type.Underlying().(*types.Basic); isBasic {
-					switch basic.Kind() {
-					case types.String:
-						return 1
-					case types.Int:
-						return 2
-					case types.Bool:
-						return 3
-					case types.Int8:
-						return 4
-					case types.Int16:
-						return 5
-					case types.Int32:
-						return 6
-					case types.Int64:
-						return 7
-					case types.Uint8:
-						return 8
-					case types.Uint16:
-						return 9
-					case types.Uint32:
-						return 10
-					case types.Uint64:
-						return 11
-					case types.Float32:
-						return 12
-					case types.Float64:
-						return 13
-					}
+					return rustBasicKeyTypeConst(basic.Kind())
 				}
 				if _, isStruct := tv.Type.Underlying().(*types.Struct); isStruct {
 					if e.structKeyTypes == nil {
@@ -1281,25 +1381,19 @@ func (e *RustEmitter) PostVisitFuncDeclSignatureTypeParamsList(node *ast.Field, 
 			TypeStr:       typeStr,
 			IsRefEligible: isRefOptEligibleType(goType),
 		}
-		isRefOpt := false
-		isMutRefOpt := false
-		if e.Opt.OptimizeRefs && e.Opt.refOptReadOnly != nil {
-			if readOnlyFlags, ok := e.Opt.refOptReadOnly.ReadOnly[e.Opt.refOptCurrentFunc]; ok {
-				if paramIdx >= 0 && paramIdx < len(readOnlyFlags) && readOnlyFlags[paramIdx] {
-					isRefOpt = true
-				}
-			}
-			if !isRefOpt {
-				if mutRefFlags, ok := e.Opt.refOptReadOnly.MutRef[e.Opt.refOptCurrentFunc]; ok {
-					if paramIdx >= 0 && paramIdx < len(mutRefFlags) && mutRefFlags[paramIdx] {
-						isMutRefOpt = true
-					}
-				}
+		flags := e.Opt.referenceParam(optMeta.FuncKey, paramIdx)
+		optMeta.IsReadOnly = flags.IsReadOnly
+		optMeta.IsMutRef = flags.IsMutRef
+		// Map reads are borrowed even without the optional reference pass.
+		// Otherwise a value-producing range copies the entire table per key.
+		if paramIdx == 0 && !e.Opt.OptimizeRefs {
+			switch e.Opt.refOptCurrentFunc {
+			case "hmap.hashMapGet", "hmap.hashMapLen", "hmap.hashMapContains", "hmap.hashMapKeys":
+				e.fs.AddTree(IRTree(Identifier, TagIdent, Leaf(Identifier, escapedName+": &"+typeStr)))
+				paramIdx++
+				continue
 			}
 		}
-		optMeta.IsReadOnly = isRefOpt
-		optMeta.IsMutRef = isMutRefOpt
-		// Always emit base form; RefOptPass transforms to &T / &mut T
 		paramNode := IRTree(Identifier, TagIdent,
 			LeafTag(Keyword, "mut", TagRust),
 			Leaf(WhiteSpace, " "),

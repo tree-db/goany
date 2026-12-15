@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"log"
@@ -65,15 +66,16 @@ type CppEmitter struct {
 	currentCallArgIdentsStack []map[string]int
 	// Self-slice optimization: x = x[low:] → x.erase(x.begin(), x.begin()+low)
 	selfSliceEraseStmt string // non-empty when a self-slice was detected
+	selfAppendByteCall *ast.CallExpr
 	// Reference optimization
-	refOptReadOnly        *ReadOnlyAnalysis
-	refOptCurrentFunc     string
-	refOptCurrentPkg      string
-	currentParamIndex     int
-	currentCalleeName     string
-	currentCalleeKey      string
-	calleeNameStack       []string
-	calleeKeyStack        []string
+	refOptReadOnly    *ReadOnlyAnalysis
+	refOptCurrentFunc string
+	refOptCurrentPkg  string
+	currentParamIndex int
+	currentCalleeName string
+	currentCalleeKey  string
+	calleeNameStack   []string
+	calleeKeyStack    []string
 	// C++-specific
 	forwardDecl      bool
 	funcLitDepth     int
@@ -376,8 +378,11 @@ func (e *CppEmitter) PreVisitProgram(indent int) {
 
 	// Write C++ header
 	e.fs.AddTree(IRNode{Type: Preamble, Kind: KindDecl, Content: "#include <vector>\n" +
+		"#include <array>\n" +
 		"#include <string>\n" +
 		"#include <tuple>\n" +
+		"#include <type_traits>\n" +
+		"#include <utility>\n" +
 		"#include <any>\n" +
 		"#include <cstdint>\n" +
 		"#include <functional>\n"})
@@ -417,6 +422,23 @@ using uint64 = uint64_t;
 using float32 = float;
 using float64 = double;
 
+// Match fixed-width Go shifts before an enclosing mask can promote the result.
+// Braced tuple construction evaluates the operands once and in source order.
+template<class T, bool Left, class Pair>
+T goany_fixed_shift(Pair operands) {
+    T x = static_cast<T>(std::get<0>(operands));
+    auto n = std::get<1>(operands);
+    if constexpr (std::is_signed_v<decltype(n)>) {
+        if (n < 0) goany_panic("negative shift amount");
+    }
+    if (static_cast<std::uint64_t>(n) >= sizeof(T) * 8) {
+        if constexpr (!Left && std::is_signed_v<T>) return x < 0 ? T(-1) : T(0);
+        return T(0);
+    }
+    if constexpr (Left) return static_cast<T>(static_cast<std::uint64_t>(x) << n);
+    return static_cast<T>(x >> n);
+}
+
 std::string string_format(const std::string fmt, ...) {
   int size =
       ((int)fmt.size()) * 2 + 50; // Use a rubric appropriate for your code
@@ -442,9 +464,14 @@ std::string string_format(const std::string fmt, ...) {
 void println() { printf("\n"); }
 
 void println(std::int8_t val) { printf("%d\n", val); }
+void println(std::uint8_t val) { printf("%d\n", static_cast<int>(val)); }
 
 template<typename T>
 void println(const T& val) { std::cout << val << std::endl;}
+
+void printf(const unsigned char c) {
+  std::cout << static_cast<unsigned>(c);
+}
 
 void printf(const signed char c) {
   std::cout << (int)c;
@@ -462,14 +489,63 @@ std::vector<T>& append(std::vector<T> &vec,
   return result;                         // Return the new vector
 }
 
-// Overload to allow appending another vector
+// Spread append returns a vector value. The input may alias the destination.
 template <typename T>
-std::vector<T>& append( std::vector<T> &vec,
-                      const std::vector<T> &elements) {
-  std::vector<T> result = vec; // Create a copy of the original vector
-  result.insert(result.end(), elements.begin(),
-                elements.end()); // Append the elements
-  return result;                 // Return the new vector
+std::vector<T> append(const std::vector<T>& vec,
+                      const std::vector<T>& elements) {
+  auto result = vec;
+  result.insert(result.end(), elements.begin(), elements.end());
+  return result;
+}
+
+inline std::vector<std::uint8_t> append(const std::vector<std::uint8_t>& vec,
+                                        const std::string& elements) {
+  auto result = vec;
+  result.insert(result.end(), elements.begin(), elements.end());
+  return result;
+}
+
+template <std::size_t N>
+void goany_append_byte_items(std::vector<std::uint8_t>& vec,
+                            const std::array<std::uint8_t, N>& elements) {
+  // Go grows small byte slices in at least eight-byte allocation units.
+  // Avoid repeated reallocations on the first few appends to a short key.
+  if constexpr (N <= 8) {
+    if (vec.size() <= 8 - N && N > vec.capacity() - vec.size()) {
+      vec.reserve(8);
+    }
+    // Small fixed appends avoid the range-insert slow path on GCC 15.
+    for (auto b : elements) vec.push_back(b);
+  } else {
+    vec.insert(vec.end(), elements.begin(), elements.end());
+  }
+}
+
+// A braced tuple evaluates destination and elements in Go source order.
+template <typename Dest, std::size_t N>
+std::vector<std::uint8_t> goany_append_bytes(
+    std::tuple<std::tuple<Dest>, std::array<std::uint8_t, N>> args) {
+  auto result = std::forward<Dest>(std::get<0>(std::get<0>(args)));
+  goany_append_byte_items(result, std::get<1>(args));
+  return result;
+}
+
+// Only emitted when a direct assignment immediately replaces the same vector.
+template <std::size_t N>
+std::vector<std::uint8_t>& goany_append_bytes_in_place(
+    const std::tuple<std::tuple<std::vector<std::uint8_t>&>, std::array<std::uint8_t, N>>& args) {
+  auto& vec = std::get<0>(std::get<0>(args));
+  goany_append_byte_items(vec, std::get<1>(args));
+  return vec;
+}
+
+template <typename Dest, typename Elements>
+std::vector<std::uint8_t> goany_append_bytes(
+    std::tuple<std::tuple<Dest>, std::tuple<Elements>> args) {
+  auto result = std::forward<Dest>(std::get<0>(std::get<0>(args)));
+  const auto& extra = std::get<0>(std::get<1>(args));
+  result.insert(result.end(), extra.begin(), extra.end());
+  return result;
 }
 
 template <typename T>
@@ -669,6 +745,24 @@ func (e *CppEmitter) PreVisitIdent(node *ast.Ident, indent int) {
 // Binary Expressions
 // ============================================================
 
+// C++ promotes byte and short arithmetic to int. Restore the Go width
+// before the next operation (for instance division) observes the value.
+func (e *CppEmitter) narrowInteger(expr ast.Expr) string {
+	if t := e.getExprGoType(expr); t != nil {
+		if b, ok := t.Underlying().(*types.Basic); ok {
+			switch b.Kind() {
+			case types.Int8, types.Int16, types.Uint8, types.Uint16:
+				return getCppTypeName(b)
+			}
+		}
+	}
+	return ""
+}
+
+func cppIntegerCast(width string, x IRNode) IRNode {
+	return IRTree(CallExpression, KindExpr, Leaf(Identifier, "static_cast<"+width+">("), x, Leaf(RightParen, ")"))
+}
+
 func (e *CppEmitter) PostVisitBinaryExprLeft(node ast.Expr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitBinaryExprLeft))
 	for _, t := range tokens {
@@ -685,6 +779,20 @@ func (e *CppEmitter) PostVisitBinaryExprRight(node ast.Expr, indent int) {
 	}
 }
 
+// Evaluate constant masks before C++ can apply its narrower literal rules
+// (for example, 1 << 40 overflows a C++ int before a surrounding cast).
+func (e *CppEmitter) bitClearOperand(expr ast.Expr, fallback IRNode) IRNode {
+	if value, ok := exactInteger(e.pkg, expr); ok {
+		if !strings.HasPrefix(value, "-") {
+			value += "ULL"
+		} else if value == "-9223372036854775808" {
+			value = "(-9223372036854775807LL - 1)"
+		}
+		return Leaf(Identifier, value)
+	}
+	return fallback
+}
+
 func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitBinaryExpr))
 	var leftNode, rightNode IRNode
@@ -694,14 +802,129 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	if len(tokens) >= 2 {
 		rightNode = tokens[1]
 	}
+	leftNode = groupBitwiseOperand(node.Op, node.X, leftNode)
+	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
-	e.fs.AddTree(IRTree(BinaryExpression, KindExpr,
+	if node.Op == token.SHL || node.Op == token.SHR {
+		// A constant shift can be buried in a runtime expression. Preserve
+		// its value before C++ selects the width of the left operand.
+		if value, ok := exactInteger(e.pkg, node); ok {
+			v := e.pkg.TypesInfo.Types[node].Value
+			_, signed := constant.Int64Val(v)
+			_, unsigned := constant.Uint64Val(v)
+			if signed || unsigned {
+				if !signed {
+					value += "ULL"
+				} else if value == "-9223372036854775808" {
+					value = "(-9223372036854775807LL - 1)"
+				}
+				value = "(" + value + ")"
+				// auto must deduce the Go result width, including the
+				// unsignedness of a value subsequently complemented.
+				if typ := e.getExprGoType(node); typ != nil {
+					if basic, ok := typ.Underlying().(*types.Basic); ok {
+						switch basic.Kind() {
+						case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+							value = "static_cast<" + getCppTypeName(basic) + ">" + value
+						}
+					}
+				}
+				e.fs.AddTree(Leaf(Identifier, value))
+				return
+			}
+		}
+		if t := e.getExprGoType(node); t != nil && e.pkg.TypesInfo.Types[node].Value == nil {
+			if b, ok := t.Underlying().(*types.Basic); ok {
+				switch b.Kind() {
+				case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+					leftNode = e.bitClearOperand(node.X, leftNode)
+					rightNode = e.bitClearOperand(node.Y, rightNode)
+					// Restore narrow Go counts after C++ integer promotion.
+					if typ := e.getExprGoType(node.Y); typ != nil && e.pkg.TypesInfo.Types[node.Y].Value == nil {
+						if count, ok := typ.Underlying().(*types.Basic); ok {
+							switch count.Kind() {
+							case types.Uint8, types.Int8, types.Uint16, types.Int16:
+								rightNode = IRTree(CallExpression, KindExpr, Leaf(Identifier, "static_cast<"+getCppTypeName(count)+">("), rightNode, Leaf(Identifier, ")"))
+							}
+						}
+					}
+					e.fs.AddTree(IRTree(CallExpression, KindExpr,
+						Leaf(Identifier, fmt.Sprintf("goany_fixed_shift<%s, %t>(std::tuple{", getCppTypeName(b), node.Op == token.SHL)),
+						leftNode, Leaf(Comma, ", "), rightNode, Leaf(Identifier, "})")))
+					return
+				}
+			}
+		}
+	}
+	if node.Op == token.AND_NOT {
+		// In an untyped constant expression an unsigned mask could change
+		// the sign of the result. Use the exact Go value before promotion.
+		if typ := e.getExprGoType(node); typ != nil {
+			if b, ok := typ.Underlying().(*types.Basic); ok && b.Info()&types.IsUntyped != 0 {
+				if value := e.pkg.TypesInfo.Types[node].Value; value != nil && value.Kind() == constant.Int {
+					v := value.ExactString()
+					if _, signed := constant.Int64Val(value); !signed {
+						if _, unsigned := constant.Uint64Val(value); !unsigned {
+							unsupportedNativeOperator(e.pkg, node.OpPos, "C++ &^ constant exceeds 64 bits")
+						}
+						v += "ULL"
+					} else if v == "-9223372036854775808" {
+						v = "(-9223372036854775807LL - 1)"
+					}
+					e.fs.AddTree(Leaf(Identifier, v))
+					return
+				}
+			}
+		}
+		op = "&"
+		leftNode = e.bitClearOperand(node.X, leftNode)
+		rightNode = e.bitClearOperand(node.Y, rightNode)
+		// Go types an untyped mask to match the other operand before taking
+		// its complement. A C++ literal could otherwise complement at a
+		// narrower width, losing the upper bits of a uint64 result.
+		if t := e.getExprGoType(node); t != nil {
+			if basic, ok := t.Underlying().(*types.Basic); ok {
+				switch basic.Kind() {
+				case types.Int, types.Int8, types.Int16, types.Int32, types.Int64,
+					types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+					rightNode = IRTree(CallExpression, KindExpr,
+						Leaf(Identifier, "static_cast<"+getCppTypeName(t)+">("), rightNode, Leaf(RightParen, ")"))
+				}
+			}
+		}
+		rightNode = IRTree(UnaryExpression, KindExpr,
+			Leaf(UnaryOperator, "~"), Leaf(LeftParen, "("), rightNode, Leaf(RightParen, ")"))
+	}
+	width := e.narrowInteger(node)
+	if width != "" && node.Op == token.MUL {
+		// Two uint16 values can overflow a signed int before narrowing.
+		leftNode = cppIntegerCast("unsigned int", leftNode)
+	}
+	result := IRTree(BinaryExpression, KindExpr,
 		leftNode,
 		Leaf(WhiteSpace, " "),
 		Leaf(BinaryOperator, op),
 		Leaf(WhiteSpace, " "),
 		rightNode,
-	))
+	)
+	if node.Op == token.AND_NOT {
+		// A braced tuple sequences calls left to right even when C++
+		// would otherwise evaluate the operands of & in either order.
+		if !nativeDeferredIndex(e.pkg, node.X) && !nativeDeferredIndex(e.pkg, node.Y) {
+			result = IRTree(CallExpression, KindExpr,
+				Leaf(Identifier, "([](auto pair){return std::get<0>(pair) & std::get<1>(pair);})(std::tuple{"),
+				leftNode, Leaf(Comma, ", "), rightNode, Leaf(Identifier, "})"))
+		}
+		if t := e.getExprGoType(node); t != nil {
+			if b, ok := t.Underlying().(*types.Basic); ok && b.Info()&types.IsUntyped == 0 {
+				result = IRTree(CallExpression, KindExpr, Leaf(Identifier, "static_cast<"+getCppTypeName(t)+">("), result, Leaf(RightParen, ")"))
+			}
+		}
+	}
+	if width != "" && node.Op != token.AND_NOT {
+		result = cppIntegerCast(width, result)
+	}
+	e.fs.AddTree(result)
 }
 
 // ============================================================
@@ -841,6 +1064,9 @@ func (e *CppEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 		}
 		return
 	case "append":
+		if e.emitByteAppend(node, tokens[1:]) {
+			return
+		}
 		e.fs.AddTree(IRTree(CallExpression, KindExpr,
 			Leaf(Identifier, "append"),
 			Leaf(LeftParen, "("),
@@ -954,7 +1180,7 @@ func (e *CppEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 						Leaf(RightParen, ")"),
 					))
 				} else {
-					e.fs.AddLeaf(cppType + "()", KindExpr, nil)
+					e.fs.AddLeaf(cppType+"()", KindExpr, nil)
 				}
 				return
 			}
@@ -1055,6 +1281,128 @@ func (e *CppEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 // ============================================================
 // Selector Expressions (a.b)
 // ============================================================
+
+// Follow selectors and conversions that preserve the byte backing array.
+// Copying an indexed field before later callbacks loses their mutations.
+func (e *CppEmitter) indexedByteDestination(expr ast.Expr) bool {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.IndexExpr, *ast.SliceExpr, *ast.StarExpr:
+		return true
+	case *ast.SelectorExpr:
+		return e.indexedByteDestination(x.X)
+	case *ast.CallExpr:
+		if len(x.Args) == 1 && e.pkg.TypesInfo.Types[x.Fun].IsType() {
+			return e.indexedByteDestination(x.Args[0])
+		}
+	}
+	return false
+}
+
+func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
+	fun, ok := ast.Unparen(node.Fun).(*ast.Ident)
+	if !ok || len(node.Args) == 0 || e.pkg == nil || e.pkg.TypesInfo == nil {
+		return false
+	}
+	if _, ok := e.pkg.TypesInfo.ObjectOf(fun).(*types.Builtin); !ok {
+		return false
+	}
+	t := e.getExprGoType(node.Args[0])
+	if t == nil {
+		return false
+	}
+	slice, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return false
+	}
+	element, ok := slice.Elem().Underlying().(*types.Basic)
+	if !ok || element.Kind() != types.Uint8 {
+		return false
+	}
+
+	// A top-level argument is a tree with nested commas preserved separately.
+	var args []IRNode
+	for _, arg := range emitted {
+		if arg.Type != Comma {
+			arg.OptMeta = nil // The generated tuple borrows the argument.
+			args = append(args, arg)
+		}
+	}
+	if len(args) == 1 {
+		e.fs.AddTree(args[0])
+		return true
+	}
+	if len(args) != len(node.Args) {
+		unsupportedNativeOperator(e.pkg, node.Lparen, "C++ byte append could not lower its arguments")
+	}
+	// Capture by value before a later argument can invalidate an indexed
+	// destination. A stable variable or field can instead be copied after
+	// argument evaluation so mutations to its elements remain visible.
+	capture, closeCapture := "std::tuple{", "}, "
+	helper := "goany_append_bytes"
+	if nativeStableTarget(node.Args[0]) {
+		capture, closeCapture = "std::forward_as_tuple(", "), "
+	} else if e.indexedByteDestination(node.Args[0]) {
+		// A callback may mutate the backing bytes or invalidate a reference
+		// into the outer vector. Neither an early copy nor a borrow is safe.
+		for _, arg := range node.Args[1:] {
+			ast.Inspect(arg, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if ok && !e.pkg.TypesInfo.Types[call.Fun].IsType() && e.pkg.TypesInfo.Types[call].Value == nil {
+					if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+						if b, ok := e.pkg.TypesInfo.Uses[id].(*types.Builtin); ok {
+							switch b.Name() {
+							case "len", "cap", "min", "max", "real", "imag", "complex", "make", "new":
+								return true // Still inspect arguments for nested callbacks.
+							}
+						}
+					}
+					unsupportedNativeOperator(e.pkg, call.Pos(), "C++ byte append to indexed destination with a call requires shared slice storage")
+				}
+				return true
+			})
+		}
+	}
+	if e.selfAppendByteCall == node {
+		helper = "goany_append_bytes_in_place"
+	}
+	children := []IRNode{Leaf(Identifier, helper+"(std::tuple{"+capture),
+		args[0], Leaf(Identifier, closeCapture)}
+	if node.Ellipsis.IsValid() {
+		// Spell constant strings byte-for-byte. C string conversion truncates
+		// NULs, and hexadecimal escapes can consume following digits.
+		if e.pkg != nil && e.pkg.TypesInfo != nil {
+			spread := e.pkg.TypesInfo.Types[node.Args[1]]
+			if spread.IsNil() {
+				// An empty braced initializer cannot deduce a tuple element.
+				args[1] = Leaf(Identifier, "std::vector<std::uint8_t>{}")
+			} else if v := spread.Value; v != nil && v.Kind() == constant.String {
+				raw := constant.StringVal(v)
+				var literal strings.Builder
+				for i := 0; i < len(raw); i++ {
+					fmt.Fprintf(&literal, "\\%03o", raw[i])
+				}
+				args[1] = Leaf(Identifier, fmt.Sprintf("std::string(\"%s\", %d)", literal.String(), len(raw)))
+			}
+		}
+		children = append(children, Leaf(Identifier, "std::forward_as_tuple("), args[1], Leaf(RightParen, ")"))
+	} else {
+		children = append(children, Leaf(Identifier, fmt.Sprintf("std::array<std::uint8_t, %d>{", len(args)-1)))
+		for i, arg := range args[1:] {
+			// Only the checked result is guaranteed to fit in a byte.
+			if value, ok := exactInteger(e.pkg, node.Args[i+1]); ok {
+				arg = Leaf(Identifier, value)
+			}
+			if i != 0 {
+				children = append(children, Leaf(Comma, ", "))
+			}
+			children = append(children, Leaf(Identifier, "static_cast<std::uint8_t>("), arg, Leaf(RightParen, ")"))
+		}
+		children = append(children, Leaf(RightBrace, "}"))
+	}
+	children = append(children, Leaf(RightBrace, "}"), Leaf(RightParen, ")"))
+	e.fs.AddTree(IRTree(CallExpression, KindExpr, children...))
+	return true
+}
 
 func (e *CppEmitter) PostVisitSelectorExprX(node ast.Expr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitSelectorExprX))
@@ -1193,12 +1541,18 @@ func (e *CppEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	if op == "^" {
 		op = "~"
 	}
-	e.fs.AddTree(IRTree(UnaryExpression, KindExpr,
+	result := IRTree(UnaryExpression, KindExpr,
 		Leaf(LeftParen, "("),
 		Leaf(UnaryOperator, op),
 		xNode,
 		Leaf(RightParen, ")"),
-	))
+	)
+	if node.Op == token.SUB || node.Op == token.ADD || node.Op == token.XOR {
+		if width := e.narrowInteger(node); width != "" {
+			result = cppIntegerCast(width, result)
+		}
+	}
+	e.fs.AddTree(result)
 }
 
 // ============================================================
@@ -1410,7 +1764,7 @@ func (e *CppEmitter) PostVisitCompositeLit(node *ast.CompositeLit, indent int) {
 			typeName = exprToString(node.Type)
 		}
 		if typeName == "" {
-			typeName = "auto"
+			typeName = getCppTypeName(litType)
 		}
 		// Convert package.Type to package::Type for C++
 		typeName = strings.ReplaceAll(typeName, ".", "::")
@@ -1809,7 +2163,7 @@ func (e *CppEmitter) PostVisitFuncLitTypeResults(node *ast.FieldList, indent int
 		}
 	}
 	if len(parts) > 1 {
-		e.fs.AddLeaf("std::tuple<" + strings.Join(parts, ", ") + ">", KindExpr, nil)
+		e.fs.AddLeaf("std::tuple<"+strings.Join(parts, ", ")+">", KindExpr, nil)
 	} else if len(parts) == 1 {
 		e.fs.AddLeaf(parts[0], KindExpr, nil)
 	} else {
@@ -1884,7 +2238,7 @@ func (e *CppEmitter) PostVisitFuncDeclSignatureTypeResults(node *ast.FuncDecl, i
 			}
 		}
 		if len(parts) > 1 {
-			e.fs.AddLeaf("std::tuple<" + strings.Join(parts, ", ") + ">", KindExpr, nil)
+			e.fs.AddLeaf("std::tuple<"+strings.Join(parts, ", ")+">", KindExpr, nil)
 		} else if len(parts) == 1 {
 			e.fs.AddLeaf(parts[0], KindExpr, nil)
 		} else {
@@ -2170,8 +2524,55 @@ func (e *CppEmitter) PostVisitExprStmt(node *ast.ExprStmt, indent int) {
 // Assignment Statements
 // ============================================================
 
+// An append assigned straight back to the same variable can grow its vector
+// in place. Calls in element expressions can change the destination binding,
+// so preserve the ordinary value-returning path for those expressions.
+func (e *CppEmitter) directSelfAppend(node *ast.AssignStmt) *ast.CallExpr {
+	if node.Tok != token.ASSIGN || len(node.Lhs) != 1 || len(node.Rhs) != 1 ||
+		e.pkg == nil || e.pkg.TypesInfo == nil {
+		return nil
+	}
+	lhs, ok := ast.Unparen(node.Lhs[0]).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	call, ok := ast.Unparen(node.Rhs[0]).(*ast.CallExpr)
+	if !ok || len(call.Args) < 2 || call.Ellipsis.IsValid() {
+		return nil
+	}
+	dst, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+	if !ok || dst.Name != lhs.Name {
+		return nil
+	}
+	obj := e.pkg.TypesInfo.ObjectOf(lhs)
+	if obj == nil || obj != e.pkg.TypesInfo.ObjectOf(dst) {
+		return nil
+	}
+	for _, arg := range call.Args[1:] {
+		hasCall := false
+		ast.Inspect(arg, func(expr ast.Node) bool {
+			// Conversions cannot rebind the destination. Still walk their
+			// arguments to detect nested function calls.
+			if call, ok := expr.(*ast.CallExpr); ok && !e.pkg.TypesInfo.Types[call.Fun].IsType() {
+				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+					if builtin, ok := e.pkg.TypesInfo.Uses[id].(*types.Builtin); ok && builtin.Name() == "len" {
+						return true
+					}
+				}
+				hasCall = true
+			}
+			return !hasCall
+		})
+		if hasCall {
+			return nil
+		}
+	}
+	return call
+}
+
 func (e *CppEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	e.indent = indent
+	e.selfAppendByteCall = e.directSelfAppend(node)
 	e.mapAssignVar = ""
 	e.mapAssignKey = ""
 	// Capture LHS variable names for move optimization
@@ -2184,7 +2585,16 @@ func (e *CppEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 }
 
 func (e *CppEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent int) {
-	lhsCode := e.fs.CollectText(string(PreVisitAssignStmtLhsExpr))
+	tokens := e.fs.CollectForest(string(PreVisitAssignStmtLhsExpr))
+	if idx, ok := ast.Unparen(node).(*ast.IndexExpr); ok && !e.isMapTypeExpr(idx.X) && len(tokens) == 1 {
+		e.fs.AddTree(tokens[0])
+		return
+	}
+	var lhs strings.Builder
+	for _, tok := range tokens {
+		lhs.WriteString(tok.Serialize())
+	}
+	lhsCode := lhs.String()
 
 	if indexExpr, ok := node.(*ast.IndexExpr); ok {
 		if e.isMapTypeExpr(indexExpr.X) {
@@ -2199,6 +2609,10 @@ func (e *CppEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent
 
 func (e *CppEmitter) PostVisitAssignStmtLhs(node *ast.AssignStmt, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitAssignStmtLhs))
+	if node.Tok == token.AND_NOT_ASSIGN && len(tokens) == 1 {
+		e.fs.AddTree(tokens[0])
+		return
+	}
 	var lhsExprs []string
 	for _, t := range tokens {
 		if t.Serialize() != "" {
@@ -2241,6 +2655,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	// Check for self-slice optimization: x = x[low:] → x.erase(...)
 	eraseStmt := e.selfSliceEraseStmt
 	e.selfSliceEraseStmt = ""
+	e.selfAppendByteCall = nil
 	e.currentAssignLhsNames = nil
 
 	tokens := e.fs.CollectForest(string(PreVisitAssignStmt))
@@ -2278,6 +2693,51 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				return
 			}
 		}
+	}
+
+	if node.Tok == token.AND_NOT_ASSIGN {
+		if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= map targets are unsupported")
+		}
+		// Keep the vector and index, never a reference to an element across
+		// the RHS. A call there may reallocate the underlying storage.
+		if idx, ok := ast.Unparen(node.Lhs[0]).(*ast.IndexExpr); ok {
+			target := unparenNativeTarget(tokens[0])
+			if !nativeStableTarget(idx.X) || target.Type != IndexExpression || len(target.Children) != 4 {
+				unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable slice variable or field")
+			}
+			index, readIndex := target.Children[2], "goany_index"
+			if nativeDeferredIndex(e.pkg, idx.Index) {
+				// The RHS can change a variable index. Delay only the read,
+				// keeping calls in an effectful index before the RHS.
+				index = IRTree(ParenExpression, KindExpr, Leaf(Identifier, "[&]() { return "), index, Leaf(Identifier, "; }"))
+				readIndex += "()"
+			}
+			e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+				Leaf(WhiteSpace, ind),
+				Leaf(Identifier, "([](auto& goany_base, auto goany_index, auto&& goany_rhs) { auto goany_mask = goany_rhs(); auto& goany_target = goany_base.at("+readIndex+"); goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_mask); })("),
+				target.Children[0], Leaf(Comma, ", "), index,
+				Leaf(Identifier, ", [&]() { return "),
+				e.bitClearOperand(node.Rhs[0], tokens[1]),
+				Leaf(Identifier, "; });"), Leaf(NewLine, "\n"),
+			))
+			return
+		}
+		if !nativeStableTarget(node.Lhs[0]) {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable variable or field")
+		}
+		// Bind the target before running the RHS thunk. C++ built-in compound
+		// assignment evaluates the RHS before the target.
+		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+			Leaf(WhiteSpace, ind),
+			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_rhs()); })("),
+			tokens[0],
+			Leaf(Identifier, ", [&]() { return "),
+			e.bitClearOperand(node.Rhs[0], tokens[1]),
+			Leaf(Identifier, "; });"),
+			Leaf(NewLine, "\n"),
+		))
+		return
 	}
 
 	tokStr := node.Tok.String()
@@ -2992,6 +3452,8 @@ func (e *CppEmitter) PostVisitDeclStmt(node *ast.DeclStmt, indent int) {
 				Leaf(Identifier, typeStr),
 				Leaf(WhiteSpace, " "),
 				Leaf(Identifier, nameStr),
+				Leaf(LeftBrace, "{"),
+				Leaf(RightBrace, "}"),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)
@@ -3275,6 +3737,7 @@ func (e *CppEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 		Leaf(NewLine, "\n"),
 	))
 }
+
 // ============================================================
 // Range Statements
 // ============================================================
@@ -4282,7 +4745,6 @@ func (e *CppEmitter) emitHashSpec(spec pendingHashSpec) {
 	)
 	e.fs.AddTree(IRTree(TypeKeyword, TagExpr, hashChildren...))
 }
-
 
 // ============================================================
 // Constants

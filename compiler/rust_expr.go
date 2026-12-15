@@ -137,6 +137,17 @@ func (e *RustEmitter) PostVisitBinaryExprRight(node ast.Expr, indent int) {
 	}
 }
 
+// Match the runtime signature even if a parent flattens this expression
+// before the reference optimization pass can visit it.
+func rustMapRead(code string) string { return "&(" + code + ")" }
+
+func (e *RustEmitter) rustMapArgument(code string) string {
+	if e.Opt.OptimizeRefs {
+		return "&(" + code + ")"
+	}
+	return code + ".clone()"
+}
+
 func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitBinaryExpr))
 	var leftNode, rightNode IRNode
@@ -146,7 +157,33 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	if len(tokens) >= 2 {
 		rightNode = tokens[1]
 	}
+	leftNode = groupBitwiseOperand(node.Op, node.X, leftNode)
+	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
+	if node.Op == token.SHL || node.Op == token.SHR {
+		if shifted, ok := e.fixedWidthShift(node, leftNode, rightNode); ok {
+			e.fs.AddTree(shifted)
+			return
+		}
+	}
+	if node.Op == token.AND_NOT {
+		op = "&"
+		// Without an explicit width, two folded constants default to i32
+		// in Rust even when the Go expression has a wider unsigned type.
+		suffix := rustMaskSuffix(e.getExprGoType(node))
+		// Intermediate constants may exceed the checked width even when
+		// the complete value fits, for example (1<<40 | 7) &^ (1<<40).
+		if v, ok := exactInteger(e.pkg, node); ok {
+			e.fs.AddTree(Leaf(Identifier, "("+v+suffix+")"))
+			return
+		}
+		if v, ok := exactInteger(e.pkg, node.X); ok {
+			leftNode = Leaf(Identifier, v+suffix)
+		}
+		if v, ok := exactInteger(e.pkg, node.Y); ok {
+			rightNode = Leaf(Identifier, v+suffix)
+		}
+	}
 
 	// String concatenation: left + &right
 	leftType := e.getExprGoType(node.X)
@@ -277,6 +314,9 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			Leaf(Identifier, castStr),
 			Leaf(RightParen, ")"),
 		)
+		if node.Op == token.AND_NOT {
+			rightCast = IRTree(UnaryExpression, KindExpr, Leaf(UnaryOperator, "!"), rightCast)
+		}
 		if !isComparison {
 			e.fs.AddTree(IRTree(BinaryExpression, KindExpr,
 				Leaf(LeftParen, "("),
@@ -303,6 +343,11 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			))
 		}
 		return
+	}
+
+	if node.Op == token.AND_NOT {
+		rightNode = IRTree(UnaryExpression, KindExpr,
+			Leaf(UnaryOperator, "!"), Leaf(LeftParen, "("), rightNode, Leaf(RightParen, ")"))
 	}
 
 	e.fs.AddTree(IRTree(BinaryExpression, KindExpr,
@@ -398,6 +443,13 @@ func (e *RustEmitter) PostVisitCallExprArg(node ast.Expr, index int, indent int)
 			e.Opt.MoveOptCount++
 		}
 		argNode.OptMeta = &OptMeta{IsElementCopy: true}
+		e.fs.AddTree(argNode)
+		return
+	}
+
+	// len borrows the map. Cloning the argument here would make a
+	// repeated length test copy the whole table on each iteration.
+	if e.Opt.currentCalleeName == "len" && e.isMapTypeExpr(node) {
 		e.fs.AddTree(argNode)
 		return
 	}
@@ -500,14 +552,11 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 		}
 	}()
 
-	// Local closure inlining: replace parameterless closure call with inline body block
-	if ident, ok := node.Fun.(*ast.Ident); ok {
-		if body, found := e.localClosureBodies[ident.Name]; found {
-			if braceIdx := strings.Index(body, "{"); braceIdx >= 0 {
-				e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, body[braceIdx:])))
-			} else {
-				e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, "{ "+body+" }")))
-			}
+	// Invoke the complete closure so return exits its own scope and literal
+	// results have the declared width even when stored behind dyn Any.
+	if ident, ok := ast.Unparen(node.Fun).(*ast.Ident); ok && e.pkg != nil && e.pkg.TypesInfo != nil {
+		if closure, found := e.localClosureBodies[e.pkg.TypesInfo.Uses[ident]]; found {
+			e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, "("+closure+")()")))
 			return
 		}
 	}
@@ -527,7 +576,7 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 				lenNode := IRTree(CallExpression, KindExpr,
 					Leaf(Identifier, "hmap::hashMapLen"),
 					Leaf(LeftParen, "("),
-					Leaf(Identifier, argsStr+".clone()"),
+					Leaf(Identifier, rustMapRead(e.Opt.mapOperand(argNode))),
 					Leaf(RightParen, ")"),
 				)
 				lenNode.OptMeta = &OptMeta{Kind: OptMapOp}
@@ -659,7 +708,7 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Identifier, "hmap::hashMapClear"),
 				Leaf(LeftParen, "("),
-				Leaf(Identifier, "&"+mapName),
+				Leaf(Identifier, e.rustMapArgument(mapName)),
 				Leaf(RightParen, ")"),
 			)
 			clearNode.OptMeta = &OptMeta{Kind: OptMapOp}
@@ -1005,6 +1054,12 @@ func (e *RustEmitter) PostVisitIndexExprIndex(node *ast.IndexExpr, indent int) {
 	idxNode.Kind = KindExpr
 	e.fs.AddTree(idxNode)
 	e.lastIndexKeyCode = idxNode.Serialize()
+	if e.inAssignLhs {
+		if e.lhsIndices == nil {
+			e.lhsIndices = make(map[*ast.IndexExpr]string)
+		}
+		e.lhsIndices[node] = e.Opt.mapOperand(idxNode)
+	}
 }
 
 func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
@@ -1023,6 +1078,8 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 	}
 
 	if e.isMapTypeExpr(node.X) {
+		idxCode = e.Opt.mapOperand(idxNode)
+		xCode = e.Opt.mapOperand(xNode)
 		mapGoType := e.getExprGoType(node.X)
 		valType := "Rc<dyn Any>"
 		keyCast := ""
@@ -1034,6 +1091,9 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 				keyIsStr = isRustStringKey(mapUnderlying.Key())
 			}
 		}
+		// Keep the complete outer pair for assignments and comma-ok reads.
+		// Visiting an index within the key can overwrite the earlier base.
+		e.lastIndexXCode, e.lastIndexKeyCode = xCode, idxCode
 		// Map read: hashMapGet(m, Rc::new(key))
 		var keyExpr string
 		if keyIsStr {
@@ -1041,13 +1101,39 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 		} else {
 			keyExpr = fmt.Sprintf("Rc::new(%s%s)", idxCode, keyCast)
 		}
-		castExpr := ""
+		prefix, castExpr := "", ""
 		if valType != "Rc<dyn Any>" {
-			castExpr = fmt.Sprintf(".downcast_ref::<%s>().unwrap().clone()", valType)
+			elem := mapGoType.Underlying().(*types.Map).Elem()
+			zero := e.rustDefaultForGoType(elem)
+			if _, record := elem.Underlying().(*types.Struct); record {
+				// Reuse the qualified downcast type for imported structs.
+				zero = valType + "::default()"
+			}
+			if valType == "hmap::HashMap" {
+				zero = rustEmptyMap(elem)
+			}
+			// hashMapGet returns a nested Rc<dyn Any> sentinel on a miss.
+			// A present but incorrectly boxed value must fail the downcast.
+			prefix = "(match "
+			castExpr = fmt.Sprintf(` { %[1]s if %[1]s.is::<Rc<dyn Any>>() => %[2]s, %[1]s => %[1]s.downcast_ref::<%[3]s>().expect("map value type mismatch").clone() })`, e.mapTemporary(node), zero, valType)
 		}
-		mapRef := xCode + ".clone()"
+		var setup string
+		deferRead := nativeDeferredIndex(e.pkg, node.X)
+		if inner, ok := ast.Unparen(node.X).(*ast.IndexExpr); ok {
+			if prior, found := e.lookups[inner]; found {
+				setup, xCode = prior.setup, prior.read
+				deferRead = true
+				delete(e.lookups, inner)
+			}
+		}
+		if deferRead && !nativeDeferredIndex(e.pkg, node.Index) {
+			key := e.mapTemporary(node)
+			setup += "let " + key + ": Rc<dyn Any> = " + keyExpr + "; "
+			keyExpr = key
+		}
+		mapRef := rustMapRead(xCode)
 		token := IRTree(IndexExpression, KindExpr,
-			Leaf(Identifier, "hmap::hashMapGet"),
+			Leaf(Identifier, prefix+"hmap::hashMapGet"),
 			Leaf(LeftParen, "("),
 			Leaf(Identifier, mapRef),
 			Leaf(Comma, ","),
@@ -1056,6 +1142,15 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 			Leaf(RightParen, ")"),
 			Leaf(Identifier, castExpr),
 		)
+		if deferRead && !e.inAssignLhs {
+			if e.lookups == nil {
+				e.lookups = make(map[*ast.IndexExpr]rustMapLookup)
+			}
+			e.lookups[node] = rustMapLookup{setup, xCode, keyExpr, token.Serialize()}
+		}
+		if setup != "" {
+			token = IRTree(IndexExpression, KindExpr, Leaf(Identifier, "{ "+setup), token, Leaf(Identifier, " }"))
+		}
 		token.GoType = e.getExprGoType(node)
 		token.OptMeta = &OptMeta{Kind: OptMapOp}
 		e.fs.AddTree(token)
@@ -1079,50 +1174,24 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 					Leaf(WhiteSpace, " "),
 					Leaf(Identifier, "usize"),
 					Leaf(RightBracket, "]"),
-					Leaf(WhiteSpace, " "),
-					Leaf(Identifier, "as"),
-					Leaf(WhiteSpace, " "),
-					Leaf(Identifier, "i8"),
 				))
 				return
 			}
 		}
+		index := IRTree(Identifier, KindExpr,
+			Leaf(LeftParen, "("), idxNode, Leaf(RightParen, ")"), Leaf(Identifier, " as usize"))
+		children := []IRNode{xNode, Leaf(LeftBracket, "["), index, Leaf(RightBracket, "]")}
+
 		// Add .clone() for non-Copy element types (but NOT on LHS of assignment)
 		elemType := e.getExprGoType(node)
 		if elemType != nil && !isCopyType(elemType) && !e.inAssignLhs {
-			e.fs.AddTree(IRTree(IndexExpression, KindExpr,
-				xNode,
-				Leaf(LeftBracket, "["),
-				Leaf(LeftParen, "("),
-				idxNode,
-				Leaf(RightParen, ")"),
-				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "as"),
-				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "usize"),
-				Leaf(RightBracket, "]"),
-				Leaf(Dot, "."),
-				Leaf(Identifier, "clone"),
-				Leaf(LeftParen, "("),
-				Leaf(RightParen, ")"),
-			))
+			children = append(children, Leaf(Dot, "."), Leaf(Identifier, "clone"),
+				Leaf(LeftParen, "("), Leaf(RightParen, ")"))
 			if e.callExprArgDepth > 0 {
 				e.Opt.argAlreadyCloned = true
 			}
-		} else {
-			e.fs.AddTree(IRTree(IndexExpression, KindExpr,
-				xNode,
-				Leaf(LeftBracket, "["),
-				Leaf(LeftParen, "("),
-				idxNode,
-				Leaf(RightParen, ")"),
-				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "as"),
-				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "usize"),
-				Leaf(RightBracket, "]"),
-			))
 		}
+		e.fs.AddTree(IRTree(IndexExpression, KindExpr, children...))
 	}
 }
 
@@ -1691,7 +1760,7 @@ func (e *RustEmitter) PostVisitCompositeLit(node *ast.CompositeLit, indent int) 
 			keyCast := getRustKeyCast(mapUnderlying.Key())
 			keyIsStr := isRustStringKey(mapUnderlying.Key())
 
-			for _, elt := range elts {
+			for i, elt := range elts {
 				parts := strings.SplitN(elt, ": ", 2)
 				if len(parts) == 2 {
 					keyStr := parts[0]
@@ -1702,7 +1771,7 @@ func (e *RustEmitter) PostVisitCompositeLit(node *ast.CompositeLit, indent int) 
 					} else {
 						keyExpr = "Rc::new(" + keyStr + keyCast + ")"
 					}
-					valExpr := valStr
+					valExpr := e.typedMapValue(mapUnderlying.Elem(), node.Elts[i].(*ast.KeyValueExpr).Value, valStr)
 					if !isCopyType(mapUnderlying.Elem()) {
 						valExpr = valStr + ".clone()"
 					}
@@ -2021,4 +2090,56 @@ func (e *RustEmitter) PostVisitFuncLit(node *ast.FuncLit, indent int) {
 			bodyNode,
 		))
 	}
+}
+
+func rustMaskSuffix(typ types.Type) string {
+	suffix := ""
+	if typ != nil {
+		if basic, ok := typ.Underlying().(*types.Basic); ok && basic.Info()&types.IsUntyped == 0 {
+			switch basic.Kind() {
+			case types.Uint:
+				suffix = "u32" // Goany maps Go uint to Rust u32.
+			case types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+				suffix = getRustValueTypeCast(basic)
+			}
+		}
+	}
+	return suffix
+}
+
+// Rust masks oversize counts in release builds and may reject them outright.
+// Evaluate operands once in order, checking the full count before narrowing.
+func (e *RustEmitter) fixedWidthShift(node *ast.BinaryExpr, left, right IRNode) (IRNode, bool) {
+	t := e.getExprGoType(node)
+	if t == nil {
+		return IRNode{}, false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	if !ok {
+		return IRNode{}, false
+	}
+	switch b.Kind() {
+	case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+	default:
+		return IRNode{}, false
+	}
+	typ := rustMaskSuffix(t)
+	if v, ok := exactInteger(e.pkg, node); ok {
+		return Leaf(Identifier, "("+v+typ+")"), true
+	}
+	// Keep call argument metadata for the reference optimization pass.
+	if v, ok := exactInteger(e.pkg, node.X); ok {
+		left = Leaf(Identifier, v+typ)
+	}
+	if v, ok := exactInteger(e.pkg, node.Y); ok {
+		right = Leaf(Identifier, v+"i128")
+	}
+	value, count := e.mapTemporary(node), e.mapTemporary(node)
+	overflow := "0"
+	if node.Op == token.SHR && b.Info()&types.IsUnsigned == 0 {
+		overflow = value + " >> (" + typ + "::BITS - 1)"
+	}
+	tail := fmt.Sprintf(") as i128) { (_, ..=-1) => panic!(%q), (%s, %s) => if %s >= %s::BITS as i128 { %s } else { %s %s (%s as u32) } })",
+		"negative shift count", value, count, count, typ, overflow, value, node.Op.String(), count)
+	return IRTree(ParenExpression, KindExpr, Leaf(Identifier, "(match (("), left, Leaf(Identifier, ") as "+typ+", ("), right, Leaf(Identifier, tail)), true
 }
