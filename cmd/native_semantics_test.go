@@ -212,6 +212,49 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust", "js")
 }
 
+func TestNativeCppSignedBitClear(t *testing.T) {
+	const fixture = `package main
+
+import "fmt"
+
+const negative = -1 &^ 1
+
+func main() {
+	if negative < 0 {
+		fmt.Println(negative)
+	}
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp")
+}
+
+func TestNativeCppBitClearReallocation(t *testing.T) {
+	const fixture = `package main
+
+import "fmt"
+
+func main() {
+	a := []byte{7}
+	index := func() int { fmt.Println("index"); return 0 }
+	grow := func() byte { fmt.Println("grow"); a = append(a, 2); return 1 }
+	a[index()] &^= grow()
+	fmt.Println(int(a[0]))
+	fmt.Println(len(a))
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp")
+}
+
+func TestNativeCppRejectsUnstableBitClear(t *testing.T) {
+	fixture := "package main\nfunc main() { a := [][]byte{[]byte{1}}; a[0][0] &^= 1 }\n"
+	cli, source, out := nativeSemanticsCLI(t, fixture)
+	cmd := exec.Command(cli, "--source="+source, "--output="+out, "--backend=cpp")
+	got, err := cmd.CombinedOutput()
+	if err == nil || !regexp.MustCompile(`main\.go:2:[0-9]+: C\+\+ &\^= requires a stable slice`).Match(got) {
+		t.Fatalf("expected positioned diagnostic, got %v\n%s", err, got)
+	}
+}
+
 func TestNativeWideBitClear(t *testing.T) {
 	const fixture = `package main
 
@@ -220,6 +263,10 @@ import "fmt"
 func main() {
 	var x uint64 = 0xffffffffffffffff
 	var lo uint64 = 1
+	y := uint64(1<<40) &^ uint64(1)
+	fmt.Println(y)
+	z := uint32(0xffffffff) &^ uint32(1)
+	fmt.Println(z)
 	fmt.Println((1 << 40) &^ lo)
 	fmt.Println(x &^ (1 << 40))
 	x &^= (1 << 40)
@@ -294,8 +341,16 @@ func main() {
 	fmt.Println(len(other))
 	fmt.Println(int(dst[0]))
 	fmt.Println(int(other[2]))
+	converted := []byte{0}
+	for i := 0; i < 4; i++ {
+		converted = append(converted, byte(i))
+	}
+	fmt.Println(len(converted))
 	ordered := append(destination(), element(0), element(255))
 	tail := []byte{17, 19}
+	ordered = append(ordered, nil...)
+	empty := append(destination(), (nil)...)
+	fmt.Println(len(empty))
 	ordered = append(ordered, tail...)
 	ordered = append(ordered, "ok"...)
 	ordered = append(ordered, "a\x00z"...)
@@ -316,6 +371,7 @@ func main() {
 			for _, appendForm := range []string{
 				`other\s*=\s*goany_append_bytes\(\s*std::tuple\s*\{\s*std::tuple\s*\{`,
 				`dst\s*=\s*goany_append_bytes_in_place\(`,
+				`converted\s*=\s*goany_append_bytes_in_place\(`,
 			} {
 				if !regexp.MustCompile(appendForm).MatchString(generated) {
 					t.Errorf("C++ byte append missing %q", appendForm)
@@ -416,6 +472,11 @@ func main() {
 	value, ok = m[missing]
 	fmt.Println(value)
 	fmt.Println(ok)
+	for _, v := range m {
+		fmt.Println(v)
+	}
+	clear(m)
+	fmt.Println(len(m))
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")

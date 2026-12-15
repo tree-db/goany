@@ -760,6 +760,25 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
 	if node.Op == token.AND_NOT {
+		// In an untyped constant expression an unsigned mask could change
+		// the sign of the result. Use the exact Go value before promotion.
+		if typ := e.getExprGoType(node); typ != nil {
+			if b, ok := typ.Underlying().(*types.Basic); ok && b.Info()&types.IsUntyped != 0 {
+				if value := e.pkg.TypesInfo.Types[node].Value; value != nil && value.Kind() == constant.Int {
+					v := value.ExactString()
+					if _, signed := constant.Int64Val(value); !signed {
+						if _, unsigned := constant.Uint64Val(value); !unsigned {
+							unsupportedNativeOperator(e.pkg, node.OpPos, "C++ &^ constant exceeds 64 bits")
+						}
+						v += "ULL"
+					} else if v == "-9223372036854775808" {
+						v = "(-9223372036854775807LL - 1)"
+					}
+					e.fs.AddTree(Leaf(Identifier, v))
+					return
+				}
+			}
+		}
 		op = "&"
 		leftNode = e.bitClearOperand(node.X, leftNode)
 		rightNode = e.bitClearOperand(node.Y, rightNode)
@@ -1201,7 +1220,11 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 		// Spell constant strings byte-for-byte. C string conversion truncates
 		// NULs, and hexadecimal escapes can consume following digits.
 		if e.pkg != nil && e.pkg.TypesInfo != nil {
-			if v := e.pkg.TypesInfo.Types[node.Args[1]].Value; v != nil && v.Kind() == constant.String {
+			spread := e.pkg.TypesInfo.Types[node.Args[1]]
+			if spread.IsNil() {
+				// An empty braced initializer cannot deduce a tuple element.
+				args[1] = Leaf(Identifier, "std::vector<std::uint8_t>{}")
+			} else if v := spread.Value; v != nil && v.Kind() == constant.String {
 				raw := constant.StringVal(v)
 				var literal strings.Builder
 				for i := 0; i < len(raw); i++ {
@@ -2367,7 +2390,9 @@ func (e *CppEmitter) directSelfAppend(node *ast.AssignStmt) *ast.CallExpr {
 	for _, arg := range call.Args[1:] {
 		hasCall := false
 		ast.Inspect(arg, func(expr ast.Node) bool {
-			if _, ok := expr.(*ast.CallExpr); ok {
+			// Conversions cannot rebind the destination. Still walk their
+			// arguments to detect nested function calls.
+			if call, ok := expr.(*ast.CallExpr); ok && !e.pkg.TypesInfo.Types[call.Fun].IsType() {
 				hasCall = true
 			}
 			return !hasCall
@@ -2394,7 +2419,16 @@ func (e *CppEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 }
 
 func (e *CppEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent int) {
-	lhsCode := e.fs.CollectText(string(PreVisitAssignStmtLhsExpr))
+	tokens := e.fs.CollectForest(string(PreVisitAssignStmtLhsExpr))
+	if idx, ok := ast.Unparen(node).(*ast.IndexExpr); ok && !e.isMapTypeExpr(idx.X) && len(tokens) == 1 {
+		e.fs.AddTree(tokens[0])
+		return
+	}
+	var lhs strings.Builder
+	for _, tok := range tokens {
+		lhs.WriteString(tok.Serialize())
+	}
+	lhsCode := lhs.String()
 
 	if indexExpr, ok := node.(*ast.IndexExpr); ok {
 		if e.isMapTypeExpr(indexExpr.X) {
@@ -2409,6 +2443,10 @@ func (e *CppEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent
 
 func (e *CppEmitter) PostVisitAssignStmtLhs(node *ast.AssignStmt, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitAssignStmtLhs))
+	if node.Tok == token.AND_NOT_ASSIGN && len(tokens) == 1 {
+		e.fs.AddTree(tokens[0])
+		return
+	}
 	var lhsExprs []string
 	for _, t := range tokens {
 		if t.Serialize() != "" {
@@ -2445,6 +2483,18 @@ func (e *CppEmitter) PostVisitAssignStmtRhs(node *ast.AssignStmt, indent int) {
 		}
 		e.fs.AddTree(IRTree(Identifier, KindExpr, children...))
 	}
+}
+
+// Field selection from a local has stable storage. An indexed element or
+// temporary may expire if a later argument reallocates its container.
+func cppStableTarget(expr ast.Expr) bool {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		return cppStableTarget(x.X)
+	}
+	return false
 }
 
 func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
@@ -2494,6 +2544,26 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	if node.Tok == token.AND_NOT_ASSIGN {
 		if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= map targets are unsupported")
+		}
+		// Keep the vector and index, never a reference to an element across
+		// the RHS. A call there may reallocate the underlying storage.
+		if idx, ok := ast.Unparen(node.Lhs[0]).(*ast.IndexExpr); ok {
+			target := unparenNativeTarget(tokens[0])
+			if !cppStableTarget(idx.X) || target.Type != IndexExpression || len(target.Children) != 4 {
+				unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable slice variable or field")
+			}
+			e.fs.AddTree(IRTree(AssignStatement, KindStmt,
+				Leaf(WhiteSpace, ind),
+				Leaf(Identifier, "([](auto& goany_base, auto goany_index, auto&& goany_rhs) { auto goany_mask = goany_rhs(); auto& goany_target = goany_base.at(goany_index); goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_mask); })("),
+				target.Children[0], Leaf(Comma, ", "), target.Children[2],
+				Leaf(Identifier, ", [&]() { return "),
+				e.bitClearOperand(node.Rhs[0], tokens[1]),
+				Leaf(Identifier, "; });"), Leaf(NewLine, "\n"),
+			))
+			return
+		}
+		if !cppStableTarget(node.Lhs[0]) {
+			unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable variable or field")
 		}
 		// Bind the target before running the RHS thunk. C++ built-in compound
 		// assignment evaluates the RHS before the target.
