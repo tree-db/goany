@@ -1764,10 +1764,19 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		}
 		_ = keyCast
 		_ = keyIsStr
-		keysVar := fmt.Sprintf("_keys%d", e.rangeVarCounter)
-		loopIdx := fmt.Sprintf("_mi%d", e.rangeVarCounter)
-		e.rangeVarCounter++
-
+		rangeKey := e.mapTemporary(node.Body)
+		// Go skips entries removed before their turn. A body that can
+		// clear/delete needs a presence check even for a key-only range.
+		// Ordinary reads still perform just the value lookup.
+		mayRemove := false
+		ast.Inspect(node.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && (id.Name == "delete" || id.Name == "clear") {
+					mayRemove = true
+				}
+			}
+			return !mayRemove
+		})
 		castExpr := ""
 		if valType != "Rc<dyn Any>" {
 			castExpr = ".downcast_ref::<" + valType + ">().unwrap().clone()"
@@ -1809,55 +1818,11 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		if capture != "" {
 			children = append(children, Leaf(WhiteSpace, ind4), Leaf(Identifier, capture), Leaf(NewLine, "\n"))
 		}
-		children = append(children,
-			// let keysVar = hmap::hashMapKeys(mapKeysRef);
-			Leaf(WhiteSpace, ind4),
-			LeafTag(Keyword, "let", TagRust),
-			Leaf(WhiteSpace, " "),
-			Leaf(Identifier, keysVar),
-			Leaf(WhiteSpace, " "),
-			Leaf(Assignment, "="),
-			Leaf(WhiteSpace, " "),
-			Leaf(Identifier, "hmap::hashMapKeys("+mapKeysRef+")"),
-			Leaf(Semicolon, ";"),
-			Leaf(NewLine, "\n"),
-			// let mut loopIdx: i32 = 0;
-			Leaf(WhiteSpace, ind4),
-			LeafTag(Keyword, "let", TagRust),
-			Leaf(WhiteSpace, " "),
-			LeafTag(Keyword, "mut", TagRust),
-			Leaf(WhiteSpace, " "),
-			Leaf(Identifier, loopIdx),
-			Leaf(Colon, ":"),
-			Leaf(WhiteSpace, " "),
-			Leaf(TypeKeyword, "i32"),
-			Leaf(WhiteSpace, " "),
-			Leaf(Assignment, "="),
-			Leaf(WhiteSpace, " "),
-			Leaf(NumberLiteral, "0"),
-			Leaf(Semicolon, ";"),
-			Leaf(NewLine, "\n"),
-			// while (loopIdx as usize) < keysVar.len() {
-			Leaf(WhiteSpace, ind4),
-			Leaf(WhileKeyword, "while"),
-			Leaf(WhiteSpace, " "),
-			Leaf(LeftParen, "("),
-			Leaf(Identifier, loopIdx),
-			Leaf(WhiteSpace, " "),
-			LeafTag(Keyword, "as", TagRust),
-			Leaf(WhiteSpace, " "),
-			Leaf(TypeKeyword, "usize"),
-			Leaf(RightParen, ")"),
-			Leaf(WhiteSpace, " "),
-			Leaf(ComparisonOperator, "<"),
-			Leaf(WhiteSpace, " "),
-			Leaf(Identifier, keysVar),
-			Leaf(Dot, "."),
-			Leaf(Identifier, "len()"),
-			Leaf(WhiteSpace, " "),
-			Leaf(LeftBrace, "{"),
-			Leaf(NewLine, "\n"),
-		)
+		// Iterating the owned key snapshot advances even on continue.
+		children = append(children, Leaf(WhiteSpace, ind4), Leaf(Identifier, "for "+rangeKey+" in hmap::hashMapKeys("+mapKeysRef+") {"), Leaf(NewLine, "\n"))
+		if mayRemove {
+			children = append(children, Leaf(WhiteSpace, ind8), Leaf(Identifier, "if !hmap::hashMapContains("+mapKeysRef+", "+rangeKey+".clone()) { continue; }"), Leaf(NewLine, "\n"))
+		}
 		if keyCode != "_" && keyCode != "" {
 			children = append(children,
 				Leaf(WhiteSpace, ind8),
@@ -1869,7 +1834,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Assignment, "="),
 				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, keysVar+"["+loopIdx+" as usize].clone()"+keyCastExpr),
+				Leaf(Identifier, rangeKey+".clone()"+keyCastExpr),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)
@@ -1885,7 +1850,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Assignment, "="),
 				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "hmap::hashMapGet("+mapKeysRef+", "+keysVar+"["+loopIdx+" as usize].clone())"+castExpr),
+				Leaf(Identifier, "hmap::hashMapGet("+mapKeysRef+", "+rangeKey+")"+castExpr),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)
@@ -1894,15 +1859,6 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		children = append(children,
 			Leaf(WhiteSpace, ind8),
 			bodyNode,
-			Leaf(NewLine, "\n"),
-			// loopIdx += 1;
-			Leaf(WhiteSpace, ind8),
-			Leaf(Identifier, loopIdx),
-			Leaf(WhiteSpace, " "),
-			Leaf(ArithmeticOperator, "+="),
-			Leaf(WhiteSpace, " "),
-			Leaf(NumberLiteral, "1"),
-			Leaf(Semicolon, ";"),
 			Leaf(NewLine, "\n"),
 			Leaf(WhiteSpace, ind4),
 			Leaf(RightBrace, "}"),

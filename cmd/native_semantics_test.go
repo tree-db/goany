@@ -589,6 +589,22 @@ func main() {
 		s.M[k] = v + 1
 	}
 	fmt.Println(s.M["a"])
+	s.M["b"] = 43
+	for _, v := range s.M {
+		fmt.Println(v)
+		clear(s.M)
+		continue
+	}
+	s.M["a"] = 1
+	s.M["b"] = 2
+	count := 0
+	for k := range s.M {
+		delete(s.M, "a")
+		delete(s.M, "b")
+		count++
+		fmt.Println(len(k))
+	}
+	fmt.Println(count)
 	for _, v := range source() {
 		fmt.Println(v)
 	}
