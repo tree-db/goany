@@ -773,14 +773,9 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		kind := jsBasicKind(e.getExprGoType(node))
 		if node.Op == token.AND_NOT && !jsFixedWidthInteger(kind) {
 			// Constant bit clears can be emitted exactly within JS's safe integer range.
-			if e.pkg != nil && e.pkg.TypesInfo != nil {
-				if value := e.pkg.TypesInfo.Types[node].Value; value != nil {
-					if number, err := strconv.ParseInt(value.ExactString(), 10, 64); err == nil &&
-						number >= -(1<<53)+1 && number <= (1<<53)-1 {
-						e.fs.AddLeaf(value.ExactString(), TagLiteral, nil)
-						return
-					}
-				}
+			if v, ok := e.safeIntegerConstant(node); ok {
+				e.fs.AddLeaf(v, TagLiteral, nil)
+				return
 			}
 			unsupportedNativeOperator(e.pkg, node.OpPos, "JavaScript &^ requires a fixed-width integer of 32 bits or fewer")
 		}
@@ -847,6 +842,16 @@ func jsBasicKind(t types.Type) types.BasicKind {
 		}
 	}
 	return types.Invalid
+}
+
+// A correct decimal spelling can still round to a different JS Number.
+func (e *JSEmitter) safeIntegerConstant(expr ast.Expr) (string, bool) {
+	v, ok := exactInteger(e.pkg, expr)
+	if !ok {
+		return "", false
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	return v, err == nil && n >= -(1<<53)+1 && n <= (1<<53)-1
 }
 
 func jsFixedWidthInteger(kind types.BasicKind) bool {
@@ -1274,7 +1279,7 @@ func (e *JSEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	op := node.Op.String()
 	if node.Op == token.XOR {
 		if kind := jsBasicKind(e.getExprGoType(node)); kind == types.Int64 || kind == types.Uint64 {
-			if v, ok := exactInteger(e.pkg, node); ok {
+			if v, ok := e.safeIntegerConstant(node); ok {
 				e.fs.AddLeaf(v, TagLiteral, nil)
 				return
 			}
@@ -3069,22 +3074,16 @@ func (e *JSEmitter) PreVisitCaseClause(node *ast.CaseClause, indent int) {
 
 func (e *JSEmitter) PostVisitCaseClauseListExpr(node ast.Expr, index int, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitCaseClauseListExpr))
-	for _, t := range tokens {
-		t.Kind = KindExpr
-		e.fs.AddTree(t)
-	}
+	expr := collectToNode(tokens)
+	expr.Kind = KindExpr
+	e.fs.AddTree(expr)
 }
 
 func (e *JSEmitter) PostVisitCaseClauseList(node []ast.Expr, indent int) {
-	tokens := e.fs.CollectForest(string(PreVisitCaseClauseList))
-	var exprs []string
-	for _, t := range tokens {
-		s := t.Serialize()
-		if s != "" {
-			exprs = append(exprs, s)
-		}
+	// Keep one tree per Go label. Helper calls and strings may contain commas.
+	for _, expr := range e.fs.CollectForest(string(PreVisitCaseClauseList)) {
+		e.fs.AddTree(expr)
 	}
-	e.fs.AddLeaf(strings.Join(exprs, ", "), KindExpr, nil)
 }
 
 func (e *JSEmitter) PostVisitCaseClause(node *ast.CaseClause, indent int) {
@@ -3092,30 +3091,28 @@ func (e *JSEmitter) PostVisitCaseClause(node *ast.CaseClause, indent int) {
 	ind := jsIndent(indent / 2)
 
 	var children []IRNode
-	idx := 0
 	if len(node.List) == 0 {
-		// Default case: AddLeaf("") is a no-op (empty tokens are dropped),
-		// so all tokens on the stack are body statements.
 		children = append(children, Leaf(WhiteSpace, ind), Leaf(DefaultKeyword, "default"), Leaf(Colon, ":"), Leaf(NewLine, "\n"))
-	} else {
-		// Regular case: token[0] is case expressions, rest is body
-		caseExprs := ""
-		if idx < len(tokens) {
-			caseExprs = tokens[idx].Serialize()
-			idx++
+	}
+	for i := range node.List {
+		if i >= len(tokens) || tokens[i].Kind != KindExpr {
+			unsupportedNativeOperator(e.pkg, node.List[i].Pos(), "JavaScript unsupported case expression")
 		}
-		vals := strings.Split(caseExprs, ", ")
-		for _, v := range vals {
-			children = append(children, Leaf(WhiteSpace, ind), Leaf(CaseKeyword, "case"), Leaf(WhiteSpace, " "), Leaf(Identifier, v), Leaf(Colon, ":"), Leaf(NewLine, "\n"))
+		children = append(children, Leaf(WhiteSpace, ind), Leaf(CaseKeyword, "case"), Leaf(WhiteSpace, " "), tokens[i], Leaf(Colon, ":"), Leaf(NewLine, "\n"))
+	}
+	children = append(children, tokens[len(node.List):]...)
+	// A helper expression may contain its own return. Only a terminal
+	// statement in the Go clause controls the outer switch.
+	needsBreak := true
+	if len(node.Body) > 0 {
+		switch last := node.Body[len(node.Body)-1].(type) {
+		case *ast.ReturnStmt:
+			needsBreak = false
+		case *ast.BranchStmt:
+			needsBreak = last.Tok != token.BREAK && last.Tok != token.CONTINUE && last.Tok != token.FALLTHROUGH
 		}
 	}
-	// Case body statements
-	for i := idx; i < len(tokens); i++ {
-		children = append(children, tokens[i])
-	}
-	// Add break unless the last statement is a return or break
-	bodyStr := IRTree(CaseClauseStatement, KindStmt, children...).Serialize()
-	if !strings.Contains(bodyStr, "return ") && !strings.Contains(bodyStr, "break;") {
+	if needsBreak {
 		children = append(children, Leaf(WhiteSpace, ind+"  "), Leaf(BreakKeyword, "break"), Leaf(Semicolon, ";"), Leaf(NewLine, "\n"))
 	}
 	e.fs.AddTree(IRTree(CaseClauseStatement, KindStmt, children...))
