@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1021,6 +1022,42 @@ func main() {
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "js")
+}
+
+func TestNativeIntegralShiftCounts(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+ var x uint32 = 3
+ var n uint8 = 1
+ const count = 2.0
+ fmt.Println(x << 2.0)
+ fmt.Println(x >> (count / 2))
+ fmt.Println(x << (-n))
+ fmt.Println(x >> (-n + 2))
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust", "rust-refs")
+}
+
+func TestNativeRustClosureExpansion(t *testing.T) {
+	var src strings.Builder
+	src.WriteString(`package main
+import "fmt"
+func main() {
+ f0 := func() int { return 123457 }
+`)
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&src, "f%d := func() int { return f%d() + f%d() }\n", i, i-1, i-1)
+	}
+	src.WriteString("fmt.Println(f12())\n}\n")
+	nativeSemanticsDifferential(t, src.String(), map[string]func(*testing.T, string){
+		"rust": func(t *testing.T, code string) {
+			if n := strings.Count(code, "123457"); n > 128 {
+				t.Fatalf("closure chain expanded the leaf %d times", n)
+			}
+		},
+	}, "rust", "rust-refs")
 }
 
 func TestNativeWrappedShiftCount(t *testing.T) {

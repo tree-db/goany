@@ -1226,6 +1226,18 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 func (e *RustEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitUnaryExpr))
 	xNode := collectToNode(tokens)
+	// Rust has no unary minus for unsigned values. Negate at the Go
+	// operand width before a parent expression can widen the result.
+	if node.Op == token.SUB {
+		if t := e.getExprGoType(node); t != nil {
+			if b, ok := t.Underlying().(*types.Basic); ok && b.Info()&types.IsUnsigned != 0 {
+				if typ := rustMaskSuffix(t); typ != "" {
+					e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, "(("), xNode, Leaf(Identifier, ") as "+typ+").wrapping_neg()")))
+					return
+				}
+			}
+		}
+	}
 	op := node.Op.String()
 	if op == "^" {
 		op = "!"
@@ -2155,7 +2167,7 @@ func (e *RustEmitter) fixedWidthShift(node *ast.BinaryExpr, left, right IRNode) 
 	if v, ok := exactInteger(e.pkg, node.X); ok {
 		left = Leaf(Identifier, v+typ)
 	}
-	if v, ok := exactInteger(e.pkg, node.Y); ok {
+	if v, ok := exactShiftCount(e.pkg, node.Y); ok {
 		right = Leaf(Identifier, v+"i128")
 	}
 	value, count := e.mapTemporary(node), e.mapTemporary(node)

@@ -208,7 +208,7 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	if tokStr == ":=" && len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 		if funcLit, isFuncLit := node.Rhs[0].(*ast.FuncLit); isFuncLit {
 			hasParams := funcLit.Type.Params != nil && funcLit.Type.Params.NumFields() > 0
-			if ident, ok := node.Lhs[0].(*ast.Ident); ok && !hasParams && e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Defs[ident] != nil && e.canInlineLocalClosure(ident, funcLit) {
+			if ident, ok := node.Lhs[0].(*ast.Ident); ok && !hasParams && e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Defs[ident] != nil && e.canInlineLocalClosure(ident, funcLit, len(rhsStr)) {
 				if e.localClosureBodies == nil {
 					e.localClosureBodies = make(map[types.Object]string)
 				}
@@ -2314,7 +2314,7 @@ func (e *RustEmitter) PreVisitBranchStmt(node *ast.BranchStmt, indent int) {
 
 // Inlining a closure at a use site with a shadowed capture would silently
 // rebind the name. Keep the original declaration whenever bindings differ.
-func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) bool {
+func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit, renderedBytes int) bool {
 	info := e.pkg.TypesInfo
 	captures := map[types.Object]bool{}
 	var collect func(ast.Node) bool
@@ -2364,6 +2364,13 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 			}
 			return true
 		})
+	}
+	// Earlier substitutions are already in the rendered body. Limit their
+	// duplication across calls, or a chain of closures can grow exponentially.
+	// Single-use closures do not duplicate code.
+	const maxRepeatedBytes = 4096
+	if len(calls) > 1 && renderedBytes > maxRepeatedBytes/len(calls) {
+		return false
 	}
 	for use, obj := range info.Uses {
 		if obj != info.Defs[name] {

@@ -838,7 +838,9 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 				switch b.Kind() {
 				case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
 					leftNode = e.bitClearOperand(node.X, leftNode)
-					rightNode = e.bitClearOperand(node.Y, rightNode)
+					if count, ok := exactShiftCount(e.pkg, node.Y); ok {
+						rightNode = Leaf(Identifier, count+"ULL")
+					}
 					// Restore narrow Go counts after C++ integer promotion.
 					if typ := e.getExprGoType(node.Y); typ != nil && e.pkg.TypesInfo.Types[node.Y].Value == nil {
 						if count, ok := typ.Underlying().(*types.Basic); ok {
