@@ -1778,13 +1778,21 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 			keyCastExpr = ".downcast_ref::<" + keyType + ">().unwrap().clone()"
 		}
 
-		// A plain map binding can be updated by the loop. Borrow it only
+		// A map binding or field can be updated by the loop. Borrow it only
 		// for each probe, before the body replaces its backing table.
 		// Capture computed sources once, including calls and indexed maps.
 		rangeMap := e.Opt.mapOperand(tokens[idx-1])
 		mapKeysRef := rustMapRead(rangeMap)
 		capture := ""
-		id, simple := ast.Unparen(node.X).(*ast.Ident)
+		base := ast.Unparen(node.X)
+		for {
+			field, ok := base.(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			base = ast.Unparen(field.X)
+		}
+		id, simple := base.(*ast.Ident)
 		if !simple || keyCode == id.Name || valCode == id.Name {
 			temp := e.mapTemporary(node.Body)
 			capture = "let " + temp + " = " + mapKeysRef + ";"
