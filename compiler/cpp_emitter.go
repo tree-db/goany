@@ -732,6 +732,15 @@ func (e *CppEmitter) PreVisitIdent(node *ast.Ident, indent int) {
 		e.fs.AddLeaf("{}", TagLiteral, nil)
 		return
 	}
+	// Windows does not provide the nonstandard uint alias. Use the
+	// same spelling in declarations, conversions and generated casts,
+	// without rewriting local identifiers shadowing the predeclared type.
+	if (name == "uint" || name == "uintptr") && e.pkg != nil && e.pkg.TypesInfo != nil {
+		if obj := e.pkg.TypesInfo.Uses[node]; obj == types.Universe.Lookup(name) {
+			e.fs.AddLeaf(getCppTypeName(obj.Type()), TagType, nil)
+			return
+		}
+	}
 	// Map Go types to C++ types
 	if n, ok := cppTypesMap[name]; ok {
 		e.fs.AddLeaf(n, TagType, nil)

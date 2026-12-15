@@ -48,7 +48,7 @@ func getCppTypeName(t types.Type) string {
 		case types.Int:
 			return "int"
 		case types.Uint:
-			return "unsigned int"
+			return "std::uint32_t" // Match the existing 32-bit Goany int/uint model.
 		case types.Uintptr:
 			return "std::uintptr_t"
 		case types.String:

@@ -245,7 +245,13 @@ func main() {
 	}
 }
 `
-	nativeSemanticsDifferential(t, fixture, nil, "cpp")
+	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
+		"cpp": func(t *testing.T, code string) {
+			if regexp.MustCompile(`\buint\s+word\b`).MatchString(code) {
+				t.Fatal("generated declaration relies on a nonstandard uint alias")
+			}
+		},
+	}, "cpp")
 }
 
 func TestNativeCppBitClearReallocation(t *testing.T) {
