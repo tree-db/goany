@@ -370,7 +370,12 @@ func (r *renderer) binary(op token.Token, t types.Type, a, b string) string {
 		}
 		width := types.SizesFor("gc", "amd64").Sizeof(t) * 8
 		if count >= uint64(width) {
-			return r.cast(t, "0")
+			// Preserve calls (including native hooks) in the discarded operand.
+			zero := r.cast(t, "0")
+			if r.rust {
+				return "{ let _ = " + a + "; " + zero + " }"
+			}
+			return "(static_cast<void>(" + a + "), " + zero + ")"
 		}
 		if !r.rust {
 			a = "static_cast<std::uint64_t>(" + a + ")"

@@ -7,7 +7,6 @@ import (
 	"go/types"
 	"io"
 	"os"
-	"strings"
 )
 
 type binding struct {
@@ -85,5 +84,7 @@ func (p *program) bind(path string) error {
 }
 
 func matches(v *types.Var, s string) bool {
-	return scalar(v.Type(), false) != "" && (s == "bool" || strings.HasPrefix(s, "uint")) && types.Unalias(v.Type()).String() == s
+	// Canonicalize byte to uint8 and reject defined scalar types.
+	basic, ok := types.Unalias(v.Type()).(*types.Basic)
+	return ok && scalar(basic, false) != "" && types.Typ[basic.Kind()].Name() == s
 }

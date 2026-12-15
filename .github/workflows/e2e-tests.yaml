@@ -18,8 +18,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make -C compiler/astyle -f Makefile.cgo
-      - run: go vet ./compiler ./cmd
-      - run: go test ./compiler ./cmd -skip TestE2E
+      - run: go vet ./compiler/... ./cmd
+      - run: GOANY_NATIVE_REQUIRE_TOOLS=1 go test ./compiler/... ./cmd -skip TestE2E
 
   run-tests-linux:
     runs-on: ubuntu-latest

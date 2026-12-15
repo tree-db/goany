@@ -51,6 +51,10 @@ func TestLibrary(t *testing.T) {
  func Add(n uint32)uint32{return n+1}
  func native(x uint32)uint32
  func Use(x uint32)uint32{return native(x)}
+ func Oversized(x uint32)uint32{return native(x)<<32}
+ func ShiftRight(x uint32)uint32{return native(x)>>33}
+ func octet(x byte)byte
+ func Byte(x byte)byte{return octet(x)}
  func unrelated(){ ch:=make(chan int); close(ch) }
  `
 	write(t, "source/source.go", src)
@@ -66,6 +70,10 @@ func TestLibrary(t *testing.T) {
 	generate(t, "cpp", "Strip", "", "-check-sema")
 	generate(t, "cpp", "Missing", "invalid")
 	generate(t, "cpp", "Strip,Strip", "duplicate")
+	for _, name := range []string{"UINT32_MAX", "INT_FAST8_MIN", "UINT_LEAST64_MAX", "SIZE_MAX", "INTPTR_MAX", "INTMAX_C", "UINT8_C", "WCHAR_MIN"} {
+		write(t, "source/source.go", src+"func "+name+"(x uint32)uint32{return x}")
+		generate(t, "cpp", name, "unsupported export name")
+	}
 	for _, bad := range []struct{ decl, reason string }{
 		{"func Bad(x string)string{return x}", "unsupported library type"},
 		{"func Bad(x Value)bool{return x==x}", "struct comparison"},
@@ -87,7 +95,8 @@ func TestLibrary(t *testing.T) {
 	write(t, "source/source.go", src)
 	generate(t, "cpp", "Use", "requires a Go body")
 	const bind = `{"go":"native","native":"external_mask","params":["uint32"],"result":"uint32"}`
-	for _, bad := range []string{strings.Replace(bind, "{", `{"native":"alias",`, 1), strings.Replace(bind, "native", "missing", 1), bind + "," + bind, strings.Replace(bind, "uint32", "uint16", 1), strings.Replace(bind, "external_mask", "bad;code", 1)} {
+	for _, bad := range []string{strings.Replace(bind, "{", `{"native":"alias",`, 1), strings.Replace(bind, "native", "missing", 1), bind + "," + bind, strings.Replace(bind, "uint32", "uint16", 1), strings.Replace(bind, "external_mask", "bad;code", 1),
+		strings.Replace(bind, "external_mask", "Use", 1), strings.Replace(bind, "external_mask", "INT8_C", 1)} {
 		path := write(t, "bindings.json", "["+bad+"]")
 		out, err := exec.Command(tool, "-source", source, "-library", "-backend", "cpp", "-exports", "Use", "-output", stem, "-bindings", path).CombinedOutput()
 		if err == nil || bytes.Contains(out, []byte("panic:")) {
@@ -100,6 +109,8 @@ func TestLibrary(t *testing.T) {
 	write(t, "source/source.go", strings.Replace(src, "func native(x uint32)uint32", "func native(x uint32)uint32{ return x/2 }", 1))
 	generate(t, "cpp", "Use", "", "-check-sema", "-bindings", binding)
 	write(t, "source/source.go", src)
+	const octet = `{"go":"octet","native":"external_byte","params":["uint8"],"result":"uint8"}`
+	binding = write(t, "bindings.json", "["+bind+","+octet+"]")
 	for _, backend := range []string{"cpp", "rust"} {
 		t.Run(backend, func(t *testing.T) {
 			ext := ".hpp"
@@ -109,7 +120,7 @@ func TestLibrary(t *testing.T) {
 				cc = "rustc"
 			}
 			for i := 0; i < 2; i++ {
-				generate(t, backend, "ACopy,Count,Use,Strip,Add", "", "-bindings", binding)
+				generate(t, backend, "ACopy,Count,Use,Strip,Add,Oversized,ShiftRight,Byte", "", "-bindings", binding)
 				b, err := os.ReadFile(stem + ext)
 				if err != nil || bytes.Contains(b, []byte("unrelated")) {
 					t.Fatalf("bad output: %v %s", err, b)
@@ -128,12 +139,43 @@ func TestLibrary(t *testing.T) {
 			}
 			bin := filepath.Join(dir, "client.exe")
 			if backend == "cpp" {
-				write(t, "other.cpp", "#include \"selected.hpp\"\nstd::uint32_t external_mask(std::uint32_t x){return x^7;}\n")
-				write(t, "client.cpp", "#include \"selected.hpp\"\nint main(){return goany::ACopy({8}).X!=8 || goany::Count({1},{2})!=3 || goany::Strip({0x80000005})!=5 || goany::Use(1)!=6 || goany::Add(0xffffffff)!=0;}\n")
+				write(t, "other.cpp", `#include "selected.hpp"
+unsigned calls = 0;
+std::uint32_t external_mask(std::uint32_t x){++calls;return x^7;}
+std::uint8_t external_byte(std::uint8_t x){return x^1;}
+`)
+				write(t, "client.cpp", `#include "selected.hpp"
+extern unsigned calls;
+int main(){
+    return goany::ACopy({8}).X!=8 || goany::Count({1},{2})!=3 ||
+        goany::Strip({0x80000005})!=5 || goany::Use(1)!=6 ||
+        goany::Add(0xffffffff)!=0 || goany::Byte(2)!=3 ||
+        goany::Oversized(1)!=0 || goany::ShiftRight(1)!=0 || calls!=3;
+}
+`)
 				run(t, cc, "-std=c++17", "client.cpp", "other.cpp", "-o", bin)
 			} else {
-				write(t, "wrapper.rs", "mod selected;pub use selected::*;fn external_mask(x:u32)->u32{x^7}\n")
-				write(t, "client.rs", "extern crate selected;fn main(){assert_eq!(selected::ACopy(selected::goany_type_v0{X:8}).X,8);assert_eq!(selected::Count(selected::goany_type_u32{X:1},selected::goany_type_helper0{X:2}),3);assert_eq!(selected::Strip(selected::Value{Length:0x80000005}),5);assert_eq!(selected::Add(u32::MAX),0);assert_eq!(selected::Use(1),6);}\n")
+				write(t, "wrapper.rs", `mod selected;
+pub use selected::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+static CALLS: AtomicU32 = AtomicU32::new(0);
+pub fn calls()->u32{CALLS.load(Ordering::Relaxed)}
+fn external_mask(x:u32)->u32{CALLS.fetch_add(1, Ordering::Relaxed);x^7}
+fn external_byte(x:u8)->u8{x^1}
+`)
+				write(t, "client.rs", `extern crate selected;
+fn main(){
+    assert_eq!(selected::ACopy(selected::goany_type_v0{X:8}).X,8);
+    assert_eq!(selected::Count(selected::goany_type_u32{X:1},selected::goany_type_helper0{X:2}),3);
+    assert_eq!(selected::Strip(selected::Value{Length:0x80000005}),5);
+    assert_eq!(selected::Add(u32::MAX),0);
+    assert_eq!(selected::Use(1),6);
+    assert_eq!(selected::Byte(2),3);
+    assert_eq!(selected::Oversized(1),0);
+    assert_eq!(selected::ShiftRight(1),0);
+    assert_eq!(selected::calls(),3);
+}
+`)
 				run(t, cc, "--edition=2021", "--crate-name", "selected", "--crate-type", "lib", "wrapper.rs", "-o", "libselected.rlib")
 				run(t, cc, "--edition=2021", "client.rs", "--extern", "selected=libselected.rlib", "-o", bin)
 			}

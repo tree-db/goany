@@ -40,7 +40,7 @@ Pass -bindings bindings.json with an explicit array of replacements.
 ```
 
 The selected caller must reach the package function mask with that exact
-scalar signature. A binding stops traversal of that helper. Duplicate,
+scalar signature. Write Go `byte` as `uint8` in the manifest. A binding stops traversal of that helper. Duplicate,
 unused, unknown and mismatched entries fail. No source snippets are accepted.
 Implement the declared global external_mask in a separate C++ translation
 unit. For Rust, load the generated file as a module in a wrapper crate, define
@@ -48,5 +48,13 @@ external_mask at crate root and re-export the public module functions. The
 caller owns native linkage, purity and equivalence with Go. Use unique symbols
 that do not conflict with the wrapper or standard library.
 
-Run `GOANY_NATIVE_REQUIRE_TOOLS=1 go test ./cmd -run TestLibrary -count=1`
-with g++ and rustc installed to require both client link and execution tests.
+Native names must be distinct from selected exports. Avoid C++ integer
+macros such as `UINT32_MAX` and `INT64_C` in all names retained by the header.
+
+With g++ and rustc installed, build the formatter and test both clients
+from the compiler repository root.
+
+```sh
+make -C compiler/astyle -f Makefile.cgo
+GOANY_NATIVE_REQUIRE_TOOLS=1 go test ./cmd -run TestLibrary -count=1
+```

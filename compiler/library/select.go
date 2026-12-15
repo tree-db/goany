@@ -9,6 +9,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -92,7 +93,11 @@ func Generate(o Options) error {
 			return err
 		}
 	}
-	for f := range p.bound {
+	for f, native := range p.bound {
+		target, _ := pkg.Types.Scope().Lookup(native).(*types.Func)
+		if p.roots[target] {
+			return fmt.Errorf("native binding %q conflicts with selected export", native)
+		}
 		if !p.seen[f] {
 			return fmt.Errorf("unused binding %q", f.Name())
 		}
@@ -180,7 +185,14 @@ func (p *program) visit(fn *types.Func) error {
 	return err
 }
 
+// The generated header includes <cstdint>. Macros expand even after
+// namespace qualifiers, and function-like macros also collide with calls.
+var integerMacro = regexp.MustCompile(`^((U?INT((_(FAST|LEAST))?(8|16|32|64)|PTR|MAX)|SIZE|PTRDIFF|SIG_ATOMIC|WCHAR|WINT)_(MIN|MAX)|U?INT(8|16|32|64|MAX)_C)$`)
+
 func safeName(name string) bool {
+	if integerMacro.MatchString(name) {
+		return false
+	}
 	if !token.IsIdentifier(name) || name == "_" || strings.HasPrefix(name, "_") || strings.Contains(name, "__") {
 		return false
 	}
