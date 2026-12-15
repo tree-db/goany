@@ -1607,6 +1607,166 @@ func (e *RustEmitter) PreVisitRangeStmt(node *ast.RangeStmt, indent int) {
 	e.indent = indent
 }
 
+// A map selected through an index is cloned by the current runtime.
+// Writes through the same collection may change an entry still to be read.
+func rustMapOwner(x ast.Expr) (root ast.Expr, indexed bool) {
+	for x != nil {
+		switch part := ast.Unparen(x).(type) {
+		case *ast.IndexExpr:
+			indexed = true
+			x = part.X
+		case *ast.SelectorExpr:
+			x = part.X
+		default:
+			return ast.Unparen(x), indexed
+		}
+	}
+	return nil, indexed
+}
+
+// Find local function values in the enclosing function. Follow calls by
+// object identity, including aliases and mutually recursive assignments.
+func (e *RustEmitter) rangeClosures(at token.Pos) map[types.Object][]ast.Expr {
+	bindings := map[types.Object][]ast.Expr{}
+	add := func(lhs, rhs ast.Expr) {
+		id, ok := ast.Unparen(lhs).(*ast.Ident)
+		if !ok {
+			return
+		}
+		obj := e.pkg.TypesInfo.ObjectOf(id)
+		if obj == nil {
+			return
+		}
+		if _, ok := obj.Type().Underlying().(*types.Signature); ok {
+			bindings[obj] = append(bindings[obj], ast.Unparen(rhs))
+		}
+	}
+	for _, f := range e.pkg.Syntax {
+		if f.Pos() > at || f.End() < at {
+			continue
+		}
+		for _, d := range f.Decls {
+			if d.Pos() > at || d.End() < at {
+				continue
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if len(x.Lhs) == len(x.Rhs) {
+						for i, id := range x.Lhs {
+							add(id, x.Rhs[i])
+						}
+					}
+				case *ast.ValueSpec:
+					if len(x.Names) == len(x.Values) {
+						for i, id := range x.Names {
+							add(id, x.Values[i])
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	return bindings
+}
+
+func (e *RustEmitter) checkMapRange(node *ast.RangeStmt) bool {
+	// Go skips entries removed before their turn. A body that can
+	// clear/delete needs a presence check even for a key-only range.
+	// Ordinary reads still perform just the value lookup.
+	mayRemove := false
+	// The map runtime models writes as replacement, so a later
+	// rebind cannot recover the original map's identity.
+	root, indexed := rustMapOwner(node.X)
+	checkIndexed := func(lhs ast.Expr) {
+		if indexed {
+			owner, _ := rustMapOwner(lhs)
+			if rustSameBinding(e.pkg.TypesInfo, root, owner) {
+				unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot mutate a collection during an indexed map range")
+			}
+		}
+	}
+	checkWrite := func(lhs ast.Expr) {
+		checkIndexed(lhs)
+		for x := ast.Unparen(node.X); x != nil; {
+			if rustSameBinding(e.pkg.TypesInfo, x, lhs) {
+				unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot rebind a ranged map or its owner during iteration")
+			}
+			field, ok := x.(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			x = ast.Unparen(field.X)
+		}
+	}
+	var bindings map[types.Object][]ast.Expr
+	var inspect func(ast.Node) bool
+	var invoke func(ast.Expr)
+	invoke = func(expr ast.Expr) {
+		switch x := ast.Unparen(expr).(type) {
+		case *ast.FuncLit:
+			ast.Inspect(x.Body, inspect)
+		case *ast.Ident:
+			obj := e.pkg.TypesInfo.Uses[x]
+			if _, ok := obj.(*types.Var); !ok {
+				return
+			}
+			if bindings == nil {
+				bindings = e.rangeClosures(node.Pos())
+			}
+			defs := bindings[obj]
+			delete(bindings, obj)
+			for _, def := range defs {
+				invoke(def)
+			}
+		}
+	}
+	inspect = func(n ast.Node) bool {
+		switch stmt := n.(type) {
+		case *ast.FuncLit:
+			return false // Calls visit the body separately.
+		case *ast.CallExpr:
+			// A called closure can remove keys even when its body
+			// is outside the range. Only conversions and builtins
+			// other than delete/clear are known not to do so.
+			info := e.pkg.TypesInfo
+			if info.Types[stmt.Fun].IsType() {
+				break
+			}
+			if id, ok := ast.Unparen(stmt.Fun).(*ast.Ident); ok {
+				if b, ok := info.Uses[id].(*types.Builtin); ok && b.Name() != "clear" && b.Name() != "delete" {
+					break
+				}
+			}
+			mayRemove = true
+			invoke(stmt.Fun)
+			for _, arg := range stmt.Args {
+				if ty := info.TypeOf(arg); ty != nil {
+					switch ty.Underlying().(type) {
+					case *types.Map, *types.Slice:
+						checkIndexed(arg)
+					case *types.Signature:
+						invoke(arg)
+					}
+				}
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range stmt.Lhs {
+				checkWrite(lhs)
+			}
+		case *ast.RangeStmt:
+			if stmt.Tok == token.ASSIGN {
+				checkWrite(stmt.Key)
+				checkWrite(stmt.Value)
+			}
+		}
+		return true
+	}
+	ast.Inspect(node.Body, inspect)
+	return mayRemove
+}
+
 func (e *RustEmitter) PostVisitRangeStmtKey(node ast.Expr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitRangeStmtKey))
 	for _, t := range tokens {
@@ -1710,52 +1870,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		_ = keyCast
 		_ = keyIsStr
 		rangeKey := e.mapTemporary(node.Body)
-		// Go skips entries removed before their turn. A body that can
-		// clear/delete needs a presence check even for a key-only range.
-		// Ordinary reads still perform just the value lookup.
-		mayRemove := false
-		// The map runtime models writes as replacement, so a later
-		// rebind cannot recover the original map's identity.
-		checkWrite := func(lhs ast.Expr) {
-			for x := ast.Unparen(node.X); x != nil; {
-				if rustSameBinding(e.pkg.TypesInfo, x, lhs) {
-					unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot rebind a ranged map or its owner during iteration")
-				}
-				field, ok := x.(*ast.SelectorExpr)
-				if !ok {
-					break
-				}
-				x = ast.Unparen(field.X)
-			}
-		}
-		ast.Inspect(node.Body, func(n ast.Node) bool {
-			switch stmt := n.(type) {
-			case *ast.CallExpr:
-				// A called closure can remove keys even when its body
-				// is outside the range. Only conversions and builtins
-				// other than delete/clear are known not to do so.
-				info := e.pkg.TypesInfo
-				if info.Types[stmt.Fun].IsType() {
-					break
-				}
-				if id, ok := ast.Unparen(stmt.Fun).(*ast.Ident); ok {
-					if b, ok := info.Uses[id].(*types.Builtin); ok && b.Name() != "clear" && b.Name() != "delete" {
-						break
-					}
-				}
-				mayRemove = true
-			case *ast.AssignStmt:
-				for _, lhs := range stmt.Lhs {
-					checkWrite(lhs)
-				}
-			case *ast.RangeStmt:
-				if stmt.Tok == token.ASSIGN {
-					checkWrite(stmt.Key)
-					checkWrite(stmt.Value)
-				}
-			}
-			return true
-		})
+		mayRemove := e.checkMapRange(node)
 		castExpr := ""
 		if valType != "Rc<dyn Any>" {
 			castExpr = ".downcast_ref::<" + valType + ">().unwrap().clone()"

@@ -1133,6 +1133,8 @@ func TestNativeRustRejectsRebinding(t *testing.T) {
 	for _, tc := range []struct{ body, reason string }{
 		{"m:=map[int]int{1:10,2:20}; sum:=0; for _,v:=range m { sum+=v; m=make(map[int]int) }; println(sum)", "collection mutation during iteration"},
 		{"type T struct{ M map[int]int }; s:=T{M:make(map[int]int)}; for _,v:=range s.M { println(v); s.M=make(map[int]int) }", "Rust cannot rebind a ranged map"},
+		{"m:=make(map[int]map[int]int); for _,v:=range m[0]{println(v);m[0][1]=5}", "Rust cannot mutate a collection during an indexed map range"},
+		{"m:=make(map[int]int); reset:=func(){m=make(map[int]int)}; again:=func(){ reset() }; for _,v:=range m{println(v);again()}", "Rust cannot rebind a ranged map"},
 		{"f:=func()int{return 1}; f=func()int{return 2}; println(f())", "Rust cannot reassign a local closure"},
 	} {
 		cli, source, out := nativeSemanticsCLI(t, "package main\nfunc main(){"+tc.body+"}\n")
