@@ -151,6 +151,12 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	op := node.Op.String()
 	if node.Op == token.AND_NOT {
 		op = "&"
+		if v, ok := exactInteger(e.pkg, node.X); ok {
+			leftNode = Leaf(Identifier, v)
+		}
+		if v, ok := exactInteger(e.pkg, node.Y); ok {
+			rightNode = Leaf(Identifier, v)
+		}
 	}
 
 	// String concatenation: left + &right

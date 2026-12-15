@@ -994,3 +994,7 @@ Go's `x &^ y` becomes `x & !y`. Compound `&^=` supports integer variables
 and direct slice or array elements, with the index evaluated before the
 right-hand side. Other compound targets are reported at the Go operator
 position.
+
+The counted-loop range path also handles bit-clear bounds such as
+`i < n &^ 1`. For indexed compound assignment, generated match bindings
+avoid shadowing the slice identifier.

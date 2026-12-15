@@ -730,6 +730,9 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 	if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
 		unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= map targets are unsupported")
 	}
+	if v, ok := exactInteger(e.pkg, node.Rhs[0]); ok {
+		rhs = Leaf(Identifier, v)
+	}
 	target := ast.Unparen(node.Lhs[0])
 	if index, ok := target.(*ast.IndexExpr); ok {
 		if _, ok := ast.Unparen(index.X).(*ast.Ident); !ok {
@@ -740,6 +743,14 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 			lhs.Children[1].Type != LeftBracket || lhs.Children[3].Type != RightBracket {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "Rust &^= indexed assignment target is unsupported")
 		}
+		idx, mask := "__goany_index", "__goany_rhs"
+		base := lhs.Children[0].Serialize()
+		if base == idx {
+			idx += "_"
+		}
+		if base == mask {
+			mask += "_"
+		}
 		// Match scrutinee operands evaluate left to right, before names are
 		// bound. Delay the mutable index access until RHS evaluation ends.
 		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
@@ -748,9 +759,9 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 			lhs.Children[2],
 			Leaf(Identifier, ", "),
 			rhs,
-			Leaf(Identifier, ") { (__goany_index, __goany_rhs) => "),
+			Leaf(Identifier, ") { ("+idx+", "+mask+") => "),
 			lhs.Children[0],
-			Leaf(Identifier, "[__goany_index] &= !__goany_rhs };"),
+			Leaf(Identifier, "["+idx+"] &= !"+mask+" };"),
 			Leaf(NewLine, "\n"),
 		))
 		return
@@ -1638,6 +1649,12 @@ func (e *RustEmitter) exprToRustCode(expr ast.Expr) string {
 		xCode := e.exprToRustCode(bin.X)
 		yCode := e.exprToRustCode(bin.Y)
 		if xCode != "" && yCode != "" {
+			if bin.Op == token.AND_NOT {
+				if v, ok := exactInteger(e.pkg, bin.Y); ok {
+					yCode = v
+				}
+				return fmt.Sprintf("((%s) & !(%s))", xCode, yCode)
+			}
 			return fmt.Sprintf("%s %s %s", xCode, bin.Op.String(), yCode)
 		}
 	}

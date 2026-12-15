@@ -117,6 +117,7 @@ func nativeSemanticsDifferential(t *testing.T, fixture string, checks map[string
 
 func TestNativeCppZeroLocals(t *testing.T) {
 	const fixture = `package main
+
 import "fmt"
 
 func dot(a, b []float32) float32 {
@@ -165,6 +166,7 @@ func main() {
 
 func TestNativeBitClear(t *testing.T) {
 	const fixture = `package main
+
 import "fmt"
 
 const high uint32 = 0x80000000
@@ -172,8 +174,8 @@ const lengthMask uint32 = 0x007fffff
 
 func encode(n uint32, sub uint8) uint32 {
 	n &^= ^lengthMask
-	out := n | uint32(sub & 127) << 23
-	if sub & 128 != 0 {
+	out := n | uint32(sub&127)<<23
+	if sub&128 != 0 {
 		out |= high
 	}
 	return out
@@ -192,7 +194,7 @@ func mask() uint32 {
 func main() {
 	for i := 0; i < 256; i++ {
 		word := encode(0xffffffff, uint8(i))
-		if word & high != 0 {
+		if word&high != 0 {
 			fmt.Println(word)
 		}
 		fmt.Println(word &^ ^lengthMask)
@@ -212,10 +214,13 @@ func main() {
 
 func TestNativeWideBitClear(t *testing.T) {
 	const fixture = `package main
+
 import "fmt"
 
 func main() {
 	var x uint64 = 0xffffffffffffffff
+	var lo uint64 = 1
+	fmt.Println((1 << 40) &^ lo)
 	fmt.Println(x &^ (1 << 40))
 	x &^= (1 << 40)
 	fmt.Println(x)
@@ -250,6 +255,7 @@ func TestNativeJavaScriptRejectsWideBitClear(t *testing.T) {
 
 func TestNativeCppByteAppend(t *testing.T) {
 	const fixture = `package main
+
 import "fmt"
 
 type cipherByte byte
@@ -292,7 +298,7 @@ func main() {
 	tail := []byte{17, 19}
 	ordered = append(ordered, tail...)
 	ordered = append(ordered, "ok"...)
-    ordered = append(ordered, "a\x00z"...)
+	ordered = append(ordered, "a\x00z"...)
 	ordered = append(ordered, 99)
 	ordered = append(ordered, ordered...)
 	for _, b := range ordered {
@@ -308,7 +314,7 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
 		"cpp": func(t *testing.T, generated string) {
 			for _, appendForm := range []string{
-				`other\s*=\s*goany_append_bytes\(`,
+				`other\s*=\s*goany_append_bytes\(\s*std::tuple\s*\{\s*std::tuple\s*\{`,
 				`dst\s*=\s*goany_append_bytes_in_place\(`,
 			} {
 				if !regexp.MustCompile(appendForm).MatchString(generated) {
@@ -321,6 +327,7 @@ func main() {
 
 func TestNativeJavaScriptFloat32(t *testing.T) {
 	const fixture = `package main
+
 import "fmt"
 
 type sample float32
@@ -351,11 +358,13 @@ func main() {
 	fmt.Println(accumulate64([]float64{16777216, 1, -16777216}, []float64{1, 1, 1}))
 	fmt.Println(accumulate32([]float32{}, []float32{}))
 
+	const negative float32 = -2
+	fmt.Println(int(-negative))
 	const k = 16777217
-    cancel := float32(-16777216)
-    cancel += k
-    fmt.Println(int(cancel))
-    a := float32(1.00000011920928955078125)
+	cancel := float32(-16777216)
+	cancel += k
+	fmt.Println(int(cancel))
+	a := float32(1.00000011920928955078125)
 	product := a * a
 	fmt.Println(product == float32(1.0000002384185791015625))
 	fmt.Println(a*a == float32(1.0000002384185791015625))
@@ -385,21 +394,28 @@ func main() {
 
 func TestNativeRustStringMapLookup(t *testing.T) {
 	const fixture = `package main
+
 import "fmt"
+
 func main() {
-    m := make(map[string]int)
-    nested := make(map[string]map[string]int)
-    nested["outer"] = make(map[string]int)
-    nested["outer"]["inner"] = 17
-    fmt.Println(nested["outer"]["inner"])
-    m["hello"]=42
-    value, ok:=m["hello"]
-    fmt.Println(value)
-    fmt.Println(ok)
-    missing:="missing"
-    value,ok=m[missing]
-    fmt.Println(value)
-    fmt.Println(ok)
+	m := make(map[string]int)
+	deep := make(map[string]map[string]map[string]int)
+	deep["a"] = make(map[string]map[string]int)
+	deep["a"]["b"] = make(map[string]int)
+	deep["a"]["b"]["c"] = 3
+	fmt.Println(deep["a"]["b"]["c"])
+	nested := make(map[string]map[string]int)
+	nested["outer"] = make(map[string]int)
+	nested["outer"]["inner"] = 17
+	fmt.Println(nested["outer"]["inner"])
+	m["hello"] = 42
+	value, ok := m["hello"]
+	fmt.Println(value)
+	fmt.Println(ok)
+	missing := "missing"
+	value, ok = m[missing]
+	fmt.Println(value)
+	fmt.Println(ok)
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
@@ -407,21 +423,89 @@ func main() {
 
 func TestNativeJavaScriptAssignmentOrder(t *testing.T) {
 	const fixture = `package main
+
 import "fmt"
+
 type S struct{ Mask uint32 }
-func main(){
- var x uint32 = 7
- values := []uint32{7}
- s:=S{Mask:7}
- reset:=func()uint32 { x=3; return 1 }
- resetIndex:=func()uint32 { values[0]=3; return 1 }
- resetField:=func()uint32 { s.Mask=3; return 1 }
- x &^= reset()
- values[0] &^= resetIndex()
- s.Mask &^= resetField()
- fmt.Println(x)
- fmt.Println(values[0])
- fmt.Println(s.Mask)
+
+func main() {
+	var x uint32 = 7
+	values := []uint32{7}
+	s := S{Mask: 7}
+	reset := func() uint32 { x = 3; return 1 }
+	resetIndex := func() uint32 { values[0] = 3; return 1 }
+	resetField := func() uint32 { s.Mask = 3; return 1 }
+	x &^= reset()
+	values[0] &^= resetIndex()
+	s.Mask &^= resetField()
+	fmt.Println(x)
+	fmt.Println(values[0])
+	fmt.Println(s.Mask)
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "js")
+}
+
+func TestNativeBitClearConstants(t *testing.T) {
+	const fixture = `package main
+
+import "fmt"
+
+const mask = 3
+
+func main() {
+	var x uint32 = 7
+	fmt.Println(x &^ mask)
+	x &^= mask
+	fmt.Println(x)
+	var a uint8 = 255
+	var b uint8 = 128
+	y := a &^ b
+	var z uint8 = 129
+	y += z
+	fmt.Println(int(y))
+	__goany_index := []int{7}
+	__goany_index[0] &^= 1
+	fmt.Println(__goany_index[0])
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp")
+}
+
+func TestNativeRustBitClearConstants(t *testing.T) {
+	const fixture = `package main
+
+import "fmt"
+
+const mask = 3
+
+func main() {
+	var x uint32 = 7
+	fmt.Println(x &^ mask)
+	x &^= mask
+	fmt.Println(x)
+	__goany_index := []int{7}
+	__goany_index[0] &^= 1
+	fmt.Println(__goany_index[0])
+	n := 5
+	for i := 0; i < n&^1; i++ {
+		fmt.Println(i)
+	}
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "rust")
+}
+
+func TestNativeJSWideConstant(t *testing.T) {
+	const fixture = `package main
+
+import "fmt"
+
+func main() {
+	var n uint32 = 1
+	fmt.Println(n &^ ((1 << 32) - 1))
+	n &^= (1 << 32) - 1
+	fmt.Println(n)
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "js")

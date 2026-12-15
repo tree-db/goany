@@ -496,7 +496,7 @@ void goany_append_byte_items(std::vector<std::uint8_t>& vec,
 // A braced tuple evaluates destination and elements in Go source order.
 template <typename Dest, std::size_t N>
 std::vector<std::uint8_t> goany_append_bytes(
-    const std::tuple<std::tuple<Dest>, std::array<std::uint8_t, N>>& args) {
+    std::tuple<std::tuple<Dest>, std::array<std::uint8_t, N>> args) {
   auto result = std::forward<Dest>(std::get<0>(std::get<0>(args)));
   goany_append_byte_items(result, std::get<1>(args));
   return result;
@@ -513,8 +513,11 @@ std::vector<std::uint8_t>& goany_append_bytes_in_place(
 
 template <typename Dest, typename Elements>
 std::vector<std::uint8_t> goany_append_bytes(
-    const std::tuple<std::tuple<Dest>, std::tuple<Elements>>& args) {
-  return append(std::get<0>(std::get<0>(args)), std::get<0>(std::get<1>(args)));
+    std::tuple<std::tuple<Dest>, std::tuple<Elements>> args) {
+  auto result = std::move(std::get<0>(std::get<0>(args)));
+  const auto& extra = std::get<0>(std::get<1>(args));
+  result.insert(result.end(), extra.begin(), extra.end());
+  return result;
 }
 
 template <typename T>
@@ -732,17 +735,14 @@ func (e *CppEmitter) PostVisitBinaryExprRight(node ast.Expr, indent int) {
 
 // Evaluate constant masks before C++ can apply its narrower literal rules
 // (for example, 1 << 40 overflows a C++ int before a surrounding cast).
-func (e *CppEmitter) bitClearMask(expr ast.Expr, fallback IRNode) IRNode {
-	if e.pkg != nil && e.pkg.TypesInfo != nil {
-		if v := e.pkg.TypesInfo.Types[expr].Value; v != nil && v.Kind() == constant.Int {
-			value := v.ExactString()
-			if constant.Sign(v) >= 0 {
-				value += "ULL"
-			} else if value == "-9223372036854775808" {
-				value = "(-9223372036854775807LL - 1)"
-			}
-			return Leaf(Identifier, value)
+func (e *CppEmitter) bitClearOperand(expr ast.Expr, fallback IRNode) IRNode {
+	if value, ok := exactInteger(e.pkg, expr); ok {
+		if !strings.HasPrefix(value, "-") {
+			value += "ULL"
+		} else if value == "-9223372036854775808" {
+			value = "(-9223372036854775807LL - 1)"
 		}
+		return Leaf(Identifier, value)
 	}
 	return fallback
 }
@@ -761,7 +761,8 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	op := node.Op.String()
 	if node.Op == token.AND_NOT {
 		op = "&"
-		rightNode = e.bitClearMask(node.Y, rightNode)
+		leftNode = e.bitClearOperand(node.X, leftNode)
+		rightNode = e.bitClearOperand(node.Y, rightNode)
 		// Go types an untyped mask to match the other operand before taking
 		// its complement. A C++ literal could otherwise complement at a
 		// narrower width, losing the upper bits of a uint64 result.
@@ -778,13 +779,21 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		rightNode = IRTree(UnaryExpression, KindExpr,
 			Leaf(UnaryOperator, "~"), Leaf(LeftParen, "("), rightNode, Leaf(RightParen, ")"))
 	}
-	e.fs.AddTree(IRTree(BinaryExpression, KindExpr,
+	result := IRTree(BinaryExpression, KindExpr,
 		leftNode,
 		Leaf(WhiteSpace, " "),
 		Leaf(BinaryOperator, op),
 		Leaf(WhiteSpace, " "),
 		rightNode,
-	))
+	)
+	if node.Op == token.AND_NOT {
+		if t := e.getExprGoType(node); t != nil {
+			if b, ok := t.Underlying().(*types.Basic); ok && b.Info()&types.IsUntyped == 0 {
+				result = IRTree(CallExpression, KindExpr, Leaf(Identifier, "static_cast<"+getCppTypeName(t)+">("), result, Leaf(RightParen, ")"))
+			}
+		}
+	}
+	e.fs.AddTree(result)
 }
 
 // ============================================================
@@ -1178,12 +1187,16 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 	if len(args) != len(node.Args) {
 		unsupportedNativeOperator(e.pkg, node.Lparen, "C++ byte append could not lower its arguments")
 	}
+	// Capture by value before a later argument can invalidate an indexed
+	// destination. The proven self-append path alone may borrow it.
+	capture, closeCapture := "std::tuple{", "}, "
 	helper := "goany_append_bytes"
 	if e.selfAppendByteCall == node {
 		helper = "goany_append_bytes_in_place"
+		capture, closeCapture = "std::forward_as_tuple(", "), "
 	}
-	children := []IRNode{Leaf(Identifier, helper+"(std::tuple{std::forward_as_tuple("),
-		args[0], Leaf(Identifier, "), ")}
+	children := []IRNode{Leaf(Identifier, helper+"(std::tuple{"+capture),
+		args[0], Leaf(Identifier, closeCapture)}
 	if node.Ellipsis.IsValid() {
 		// Spell constant strings byte-for-byte. C string conversion truncates
 		// NULs, and hexadecimal escapes can consume following digits.
@@ -2489,7 +2502,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_rhs()); })("),
 			tokens[0],
 			Leaf(Identifier, ", [&]() { return "),
-			e.bitClearMask(node.Rhs[0], tokens[1]),
+			e.bitClearOperand(node.Rhs[0], tokens[1]),
 			Leaf(Identifier, "; });"),
 			Leaf(NewLine, "\n"),
 		))

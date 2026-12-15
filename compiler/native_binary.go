@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"log"
@@ -58,4 +59,15 @@ func unparenNativeTarget(target IRNode) IRNode {
 		target = target.Children[1]
 	}
 	return target
+}
+
+// Use the type checker's exact integer value before target-language promotions
+// or shift-count masking can change a compile-time operand.
+func exactInteger(pkg *packages.Package, expr ast.Expr) (string, bool) {
+	if pkg != nil && pkg.TypesInfo != nil {
+		if v := pkg.TypesInfo.Types[expr].Value; v != nil && v.Kind() == constant.Int {
+			return v.ExactString(), true
+		}
+	}
+	return "", false
 }
