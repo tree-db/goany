@@ -1526,10 +1526,10 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 		return IRNode{}
 	}
 
-	// Get end expression as code
-	// We need the end expression as a Rust string - reuse condCode's right side
-	endCode := e.exprToRustCode(condBin.Y)
-	if endCode == "" {
+	// A range takes a snapshot of its end. Use the condition-based
+	// lowering whenever the Go bound could change between iterations.
+	endCode, constantBound := exactInteger(e.pkg, condBin.Y)
+	if !constantBound {
 		return IRNode{}
 	}
 

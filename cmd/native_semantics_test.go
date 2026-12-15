@@ -594,6 +594,8 @@ func key(s string) string {
 }
 
 func main() {
+	bound := 6
+	for i := 0; i < (bound); i++ { fmt.Println(i); bound = 1 }
 	n := 5
 	for j := 0; j < n & 3 + 3 &^ 1; j++ { fmt.Println(j) }
 	const v = 7
@@ -752,6 +754,10 @@ func main() {
 	i := 0
 	changeIndex := func() uint32 { i = 1; return 1 }
 	items := []S{S{Mask:7}, S{Mask:11}}
+	at := func() int { fmt.Println("at"); return 0 }
+	swap := func() uint32 { items[0] = S{Mask:11}; return 1 }
+	items[at()].Mask &^= swap()
+	fmt.Println(items[0].Mask)
 	items[i].Mask &^= changeIndex()
 	fmt.Println(items[0].Mask)
 	fmt.Println(items[1].Mask)
