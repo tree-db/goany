@@ -1063,3 +1063,19 @@ func main() {
 `
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }
+
+func TestNarrowMaskIntermediates(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main(){
+ var x uint8=255
+ var n uint8=2
+ fmt.Println(int(x &^ ((x+1)/2)))
+ fmt.Println(int(x &^ ((^n)/2)))
+ fmt.Println(int(x &^ ((-n)/2)))
+ var w uint16=65535
+ fmt.Println(int(w &^ ((w*w)/2)))
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp", "js")
+}

@@ -1290,6 +1290,12 @@ func (e *JSEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	}
 	xNode := collectToNode(tokens)
 	op := node.Op.String()
+	if node.Op == token.SUB {
+		if k := jsBasicKind(e.getExprGoType(node)); jsFixedWidthInteger(k) {
+			e.fs.AddLeaf(jsNormalizeInteger("-("+xNode.Serialize()+")", k), KindExpr, nil)
+			return
+		}
+	}
 	if node.Op == token.XOR {
 		if kind := jsBasicKind(e.getExprGoType(node)); !jsFixedWidthInteger(kind) {
 			if v, ok := e.safeIntegerConstant(node); ok {

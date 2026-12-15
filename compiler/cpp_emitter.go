@@ -745,6 +745,24 @@ func (e *CppEmitter) PreVisitIdent(node *ast.Ident, indent int) {
 // Binary Expressions
 // ============================================================
 
+// C++ promotes byte and short arithmetic to int. Restore the Go width
+// before the next operation (for instance division) observes the value.
+func (e *CppEmitter) narrowInteger(expr ast.Expr) string {
+	if t := e.getExprGoType(expr); t != nil {
+		if b, ok := t.Underlying().(*types.Basic); ok {
+			switch b.Kind() {
+			case types.Int8, types.Int16, types.Uint8, types.Uint16:
+				return getCppTypeName(b)
+			}
+		}
+	}
+	return ""
+}
+
+func cppIntegerCast(width string, x IRNode) IRNode {
+	return IRTree(CallExpression, KindExpr, Leaf(Identifier, "static_cast<"+width+">("), x, Leaf(RightParen, ")"))
+}
+
 func (e *CppEmitter) PostVisitBinaryExprLeft(node ast.Expr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitBinaryExprLeft))
 	for _, t := range tokens {
@@ -877,6 +895,11 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		rightNode = IRTree(UnaryExpression, KindExpr,
 			Leaf(UnaryOperator, "~"), Leaf(LeftParen, "("), rightNode, Leaf(RightParen, ")"))
 	}
+	width := e.narrowInteger(node)
+	if width != "" && node.Op == token.MUL {
+		// Two uint16 values can overflow a signed int before narrowing.
+		leftNode = cppIntegerCast("unsigned int", leftNode)
+	}
 	result := IRTree(BinaryExpression, KindExpr,
 		leftNode,
 		Leaf(WhiteSpace, " "),
@@ -897,6 +920,9 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 				result = IRTree(CallExpression, KindExpr, Leaf(Identifier, "static_cast<"+getCppTypeName(t)+">("), result, Leaf(RightParen, ")"))
 			}
 		}
+	}
+	if width != "" && node.Op != token.AND_NOT {
+		result = cppIntegerCast(width, result)
 	}
 	e.fs.AddTree(result)
 }
@@ -1515,12 +1541,18 @@ func (e *CppEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	if op == "^" {
 		op = "~"
 	}
-	e.fs.AddTree(IRTree(UnaryExpression, KindExpr,
+	result := IRTree(UnaryExpression, KindExpr,
 		Leaf(LeftParen, "("),
 		Leaf(UnaryOperator, op),
 		xNode,
 		Leaf(RightParen, ")"),
-	))
+	)
+	if node.Op == token.SUB || node.Op == token.ADD || node.Op == token.XOR {
+		if width := e.narrowInteger(node); width != "" {
+			result = cppIntegerCast(width, result)
+		}
+	}
+	e.fs.AddTree(result)
 }
 
 // ============================================================
