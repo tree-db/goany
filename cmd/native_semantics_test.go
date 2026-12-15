@@ -605,6 +605,14 @@ func main() {
 		fmt.Println(len(k))
 	}
 	fmt.Println(count)
+	removed := make(map[int]int)
+	removed[1] = 11
+	removed[2] = 11
+	wipe := func() { clear(removed) }
+	for _, v := range removed {
+		fmt.Println(v)
+		wipe()
+	}
 	for _, v := range source() {
 		fmt.Println(v)
 	}

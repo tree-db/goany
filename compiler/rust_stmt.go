@@ -1731,9 +1731,19 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		ast.Inspect(node.Body, func(n ast.Node) bool {
 			switch stmt := n.(type) {
 			case *ast.CallExpr:
-				if id, ok := ast.Unparen(stmt.Fun).(*ast.Ident); ok && (id.Name == "delete" || id.Name == "clear") {
-					mayRemove = true
+				// A called closure can remove keys even when its body
+				// is outside the range. Only conversions and builtins
+				// other than delete/clear are known not to do so.
+				info := e.pkg.TypesInfo
+				if info.Types[stmt.Fun].IsType() {
+					break
 				}
+				if id, ok := ast.Unparen(stmt.Fun).(*ast.Ident); ok {
+					if b, ok := info.Uses[id].(*types.Builtin); ok && b.Name() != "clear" && b.Name() != "delete" {
+						break
+					}
+				}
+				mayRemove = true
 			case *ast.AssignStmt:
 				for _, lhs := range stmt.Lhs {
 					checkWrite(lhs)

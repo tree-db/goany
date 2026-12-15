@@ -1009,8 +1009,8 @@ map with the result of a setter. Compound map assignments such as
 use an explicit read, compute the new value, and assign it to the key.
 
 Map range takes a snapshot of keys and looks up values during iteration.
-Direct calls to clear or delete in the loop cause removed keys to be
-skipped. Replacing the ranged map or its owner is unsupported. The
+The loop skips removed keys when it calls clear, delete or a closure
+that can remove entries. Replacing the ranged map or its owner is unsupported. The
 functional runtime does not preserve shared map identity through aliases.
 
 The emitter only substitutes parameterless local closure bodies at direct
