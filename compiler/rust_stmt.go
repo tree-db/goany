@@ -41,8 +41,8 @@ func (e *RustEmitter) PostVisitExprStmt(node *ast.ExprStmt, indent int) {
 
 func (e *RustEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	e.indent = indent
-	e.mapAssignVar = ""
-	e.mapAssignKey = ""
+	e.assignmentStack = append(e.assignmentStack, e.rustAssignment)
+	e.rustAssignment = rustAssignment{}
 
 	// Track LHS name for compound assignment clone insertion
 	switch node.Tok {
@@ -146,7 +146,10 @@ func (e *RustEmitter) PostVisitAssignStmtRhs(node *ast.AssignStmt, indent int) {
 func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	// Clean up move optimization tracking
 	defer func() {
-		e.compoundAssignLhsName = ""
+		last := len(e.assignmentStack) - 1
+		e.rustAssignment = e.assignmentStack[last]
+		e.assignmentStack[last] = rustAssignment{}
+		e.assignmentStack = e.assignmentStack[:last]
 		e.Opt.currentAssignLhsNames = nil
 		if len(e.Opt.currentCallArgIdentsStack) > 0 {
 			e.Opt.currentCallArgIdentsStack = e.Opt.currentCallArgIdentsStack[:len(e.Opt.currentCallArgIdentsStack)-1]
@@ -767,7 +770,7 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 			mask += "_"
 		}
 		first, second, pattern := lhs.Children[2], rhs, idx+", "+mask
-		if nativeStableTarget(index.Index) {
+		if nativeDeferredIndex(index.Index) {
 			// Read the variable after a callback may have changed it.
 			first, second, pattern = rhs, first, mask+", "+idx
 		}
@@ -2253,7 +2256,13 @@ func (e *RustEmitter) PreVisitBranchStmt(node *ast.BranchStmt, indent int) {
 func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) bool {
 	info := e.pkg.TypesInfo
 	captures := map[types.Object]bool{}
-	ast.Inspect(lit.Body, func(n ast.Node) bool {
+	var collect func(ast.Node) bool
+	collect = func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			// Only the receiver or package is resolved in lexical scope.
+			ast.Inspect(sel.X, collect)
+			return false
+		}
 		if id, ok := n.(*ast.Ident); ok {
 			obj := info.Uses[id]
 			if obj != nil && obj.Parent() != nil && (obj.Pos() < lit.Pos() || obj.Pos() > lit.End()) {
@@ -2261,7 +2270,8 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 			}
 		}
 		return true
-	})
+	}
+	ast.Inspect(lit.Body, collect)
 	for use, obj := range info.Uses {
 		if obj != info.Defs[name] {
 			continue

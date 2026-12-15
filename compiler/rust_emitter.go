@@ -17,6 +17,18 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+// A function literal inside an assignment can contain assignments of its
+// own. Each needs independent target expressions until its RHS is complete.
+type rustAssignment struct {
+	lastIndexXCode        string
+	lastIndexKeyCode      string
+	mapAssignVar          string
+	mapAssignKey          string
+	lhsIndices            map[*ast.IndexExpr]string
+	inAssignLhs           bool   // true when visiting LHS of assignment
+	compoundAssignLhsName string // set when visiting RHS of compound assign (for .clone() insertion)
+}
+
 // RustEmitter implements the Emitter interface using a shift/reduce IRForestBuilder
 // architecture for Rust code generation.
 type RustEmitter struct {
@@ -34,12 +46,9 @@ type RustEmitter struct {
 	indent         int
 	numFuncResults int
 	// Map assignment detection
-	lastIndexXCode   string
-	lastIndexKeyCode string
-	mapAssignVar     string
-	mapAssignKey     string
-	lhsIndices       map[*ast.IndexExpr]string
-	structKeyTypes   map[string]string
+	rustAssignment
+	assignmentStack []rustAssignment
+	structKeyTypes  map[string]string
 	// For loop components (stacks for nesting)
 	forInitStack []string
 	forCondStack []string
@@ -57,21 +66,19 @@ type RustEmitter struct {
 	ifBodyNodes []IRNode
 	ifElseNodes []IRNode
 	// Rust-specific
-	forwardDecl           bool
-	nestedMapCounter      int
-	typeAliasMap          map[string]string
-	aliases               map[string]Alias
-	currentAliasName      string
-	funcReturnType        types.Type
-	savedFuncRetTypes     []types.Type // stack for nested closures
-	rangeVarCounter       int
-	inAssignLhs           bool                    // true when visiting LHS of assignment
-	compoundAssignLhsName string                  // set when visiting RHS of compound assign (for .clone() insertion)
-	callExprArgDepth      int                     // >0 when inside a call expression argument
-	compositeLitDepth     int                     // >0 when inside a composite literal (struct/slice init)
-	localClosureBodies    map[types.Object]string // source declaration to complete typed closure
-	outputPath            string
-	outputs               []OutputEntry
+	forwardDecl        bool
+	nestedMapCounter   int
+	typeAliasMap       map[string]string
+	aliases            map[string]Alias
+	currentAliasName   string
+	funcReturnType     types.Type
+	savedFuncRetTypes  []types.Type // stack for nested closures
+	rangeVarCounter    int
+	callExprArgDepth   int                     // >0 when inside a call expression argument
+	compositeLitDepth  int                     // >0 when inside a composite literal (struct/slice init)
+	localClosureBodies map[types.Object]string // source declaration to complete typed closure
+	outputPath         string
+	outputs            []OutputEntry
 }
 
 func (e *RustEmitter) SetFile(file *os.File) { e.file = file }

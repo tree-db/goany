@@ -307,6 +307,7 @@ func main() {
 	fmt.Println(z)
 	fmt.Println((1 << 40) &^ lo)
 	fmt.Println(x &^ (1 << 40))
+	fmt.Println(x &^ (1<<40 | lo))
 	x &^= (1 << 40)
 	fmt.Println(x)
 	fmt.Println(x &^ 0x80000000)
@@ -582,6 +583,11 @@ func key(s string) string {
 
 func main() {
 	const v = 7
+	counter := 0
+	inc := func() { counter++; fmt.Println(counter) }
+	inc()
+	fmt.Println(counter)
+	inc()
 	x:=7
 	f:=func() int{return x}
 	if x>1 { x:=2; fmt.Println(x);fmt.Println(f()) }
@@ -603,6 +609,8 @@ func main() {
 	slices := make(map[string][]int)
 	slices["first"] = []int{1}
 	slices[key("first")][0] = change()
+	fmt.Println(slices["first"][0])
+	slices["first"][0] = (func() int { local := 2; return local })()
 	fmt.Println(slices["first"][0])
 	masks := make(map[string]map[string]uint32)
 	masks["a"] = make(map[string]uint32)
@@ -655,6 +663,10 @@ func main() {
 	a := []uint32{7, 11}
 	i := 0
 	change := func() uint32 { i = 1; return 1 }
+	a[i+0] &^= change()
+	fmt.Println(a[0])
+	fmt.Println(a[1])
+	i = 0
 	a[i] &^= change()
 	fmt.Println(a[0])
 	fmt.Println(a[1])
@@ -790,4 +802,24 @@ func main() {
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "js")
+}
+
+func TestNativeWrappedShiftCount(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+	var n uint8 = 255
+	var neg int8 = -128
+	var x uint32 = 7
+	fmt.Println(x >> (n+1))
+	fmt.Println(x &^ (1 << (n+1)))
+	fmt.Println(x << (neg+neg))
+`
+	nativeSemanticsDifferential(t, fixture+"}\n", nil, "cpp", "js")
+	nativeSemanticsDifferential(t, fixture+`
+	x >>= n+1
+	fmt.Println(x)
+	x <<= neg+neg
+	fmt.Println(x)
+}`, nil, "js")
 }

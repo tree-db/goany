@@ -785,6 +785,8 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			}
 			if v, ok := exactInteger(e.pkg, node.Y); ok {
 				right = v
+			} else if node.Op == token.SHL || node.Op == token.SHR {
+				right = jsNormalizeInteger(right, jsBasicKind(e.getExprGoType(node.Y)))
 			}
 		}
 		e.fs.AddLeaf(jsBitwiseExpr(left, right, op, kind), KindExpr, nil)
@@ -1937,6 +1939,8 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		if jsFixedWidthInteger(kind) {
 			if v, ok := exactInteger(e.pkg, node.Rhs[0]); ok {
 				rhsStr = v
+			} else if node.Tok == token.SHL_ASSIGN || node.Tok == token.SHR_ASSIGN {
+				rhsStr = jsNormalizeInteger(rhsStr, jsBasicKind(e.getExprGoType(node.Rhs[0])))
 			}
 			e.emitJSCompoundAssign(node, tokens[0], ind, rhsStr, func(value, rhsStr string) string {
 				return jsBitwiseExpr(value, rhsStr, op, kind)
@@ -2297,7 +2301,7 @@ func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind, 
 			// replaceable variable or field from its current binding.
 			base, index := lhs.Children[0].Serialize(), lhs.Children[2].Serialize()
 			target := base + "[$index]"
-			if nativeStableTarget(indexed.Index) {
+			if nativeDeferredIndex(indexed.Index) {
 				assignment = "(($rhs) => { const $index = " + index + "; " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
 			} else {
 				assignment = "(($index, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + index + ", " + rhs + ")"
