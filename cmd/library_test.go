@@ -103,6 +103,13 @@ func TestLibrary(t *testing.T) {
 			t.Fatalf("bad binding %s: %s", bad, out)
 		}
 	}
+	for _, reserved := range []string{"in", "gen", "static_cast", "typeid"} {
+		path := write(t, "bindings.json", "["+strings.Replace(bind, "external_mask", reserved, 1)+"]")
+		for _, backend := range []string{"cpp", "rust"} {
+			generate(t, backend, "Use", "invalid or duplicate binding", "-bindings", path)
+			generate(t, backend, "Use", "invalid or duplicate binding", "-bindings", path, "-check-sema")
+		}
+	}
 	binding := write(t, "bindings.json", "["+bind+"]")
 	generate(t, "cpp", "Strip", "unused binding", "-bindings", binding)
 	// A bound implementation is opaque even if its Go body is unsupported.
