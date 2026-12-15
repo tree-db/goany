@@ -1014,11 +1014,14 @@ that can remove entries. Replacing the ranged map or its owner is
 unsupported, including through direct and transitive local closures.
 An indexed source such as `m[i]` produces a copy. Keep the containing
 collection read-only during that loop. The emitter checks assignments,
-increments, decrements and some calls that may mutate the collection. It can miss writes through
-builtins, including an `append` that reuses the backing array of `s[:0]`
-while iterating over `s[0]`. The functional runtime does not preserve shared map identity
-through aliases. The analysis cannot see through arbitrary callbacks or
-indirect aliases.
+increments, decrements and calls that pass a map or slice from that
+collection. Direct local helpers that use the parameter only for `len`
+or `cap` are allowed. Other read-only helpers may be rejected.
+
+The guard can miss writes through builtins, including an `append` that
+reuses the backing array of `s[:0]` while iterating over `s[0]`. The
+functional runtime does not preserve shared map identity through aliases.
+The analysis cannot see through arbitrary callbacks or indirect aliases.
 
 A parameterless local closure can be expanded at direct calls when
 every call sees the original captured bindings. Taking the closure as

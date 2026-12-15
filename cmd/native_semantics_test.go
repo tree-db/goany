@@ -1155,10 +1155,14 @@ func TestNativeRustMapCallReferences(t *testing.T) {
 import "fmt"
 func key(a []int) int { return a[0] }
 func value(a []int) int { return a[1] }
+func size(m map[int]int) int { return len(m) }
 func main() {
 	a := []int{2, 42}
 	m := make(map[int]int)
 	m[key(a)] = value(a)
+	s := make([]map[int]int, 1)
+	s[0] = m
+	for range s[0] { fmt.Println(size(s[0])) }
 	fmt.Println(m[key(a)])
 	v, ok := m[key(a)]
 	fmt.Println(v)
@@ -1208,5 +1212,20 @@ func TestNativeRustRejectsRebinding(t *testing.T) {
 		if err == nil || !strings.Contains(string(got), tc.reason) {
 			t.Fatalf("expected %s, got %v\n%s", tc.reason, err, got)
 		}
+	}
+}
+
+func TestNativeRustRejectsMapArgument(t *testing.T) {
+	const fixture = `package main
+func change(m map[int]int) { delete(m, 1) }
+func main() {
+	s := make([]map[int]int, 1)
+	for range s[0] { change(s[0]) }
+}
+`
+	cli, source, out := nativeSemanticsCLI(t, fixture)
+	got, err := exec.Command(cli, "--source="+source, "--output="+out, "--backend=rust").CombinedOutput()
+	if err == nil || !strings.Contains(string(got), "potentially mutating call") {
+		t.Fatalf("expected indexed map call diagnostic, got %v\n%s", err, got)
 	}
 }

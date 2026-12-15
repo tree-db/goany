@@ -1677,6 +1677,66 @@ func (e *RustEmitter) rangeClosures(at token.Pos) map[types.Object][]ast.Expr {
 	return bindings
 }
 
+// A helper that only queries a parameter's length or capacity cannot
+// mutate or leak it. Check the actual parameter object, since reference
+// optimization does not cover maps and may be disabled.
+func (e *RustEmitter) rustSizeOnlyArg(call *ast.CallExpr, index int) bool {
+	info := e.pkg.TypesInfo
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	fn, ok := info.Uses[id].(*types.Func)
+	if !ok || fn.Pkg() != e.pkg.Types {
+		return false
+	}
+	sig := fn.Type().(*types.Signature)
+	if sig.Variadic() || index >= sig.Params().Len() {
+		return false
+	}
+	param := sig.Params().At(index)
+	for _, file := range e.pkg.Syntax {
+		if fn.Pos() < file.Pos() || fn.Pos() > file.End() {
+			continue
+		}
+		for _, decl := range file.Decls {
+			d, ok := decl.(*ast.FuncDecl)
+			if !ok || info.Defs[d.Name] != fn || d.Body == nil {
+				continue
+			}
+			return rustUsesOnlySize(info, d.Body, param)
+		}
+	}
+	return false
+}
+
+func rustUsesOnlySize(info *types.Info, body *ast.BlockStmt, param *types.Var) bool {
+	safe := true
+	ast.Inspect(body, func(n ast.Node) bool {
+		if !safe {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok && info.Uses[id] == param {
+			safe = false
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return true
+		}
+		f, _ := ast.Unparen(call.Fun).(*ast.Ident)
+		b, ok := info.Uses[f].(*types.Builtin)
+		if !ok || (b.Name() != "len" && b.Name() != "cap") {
+			return true
+		}
+		// Skip only a direct size query. An arbitrary expression
+		// inside len or cap may itself mutate the collection.
+		arg, _ := ast.Unparen(call.Args[0]).(*ast.Ident)
+		return info.Uses[arg] != param
+	})
+	return safe
+}
+
 func (e *RustEmitter) checkMapRange(node *ast.RangeStmt) bool {
 	// Go skips entries removed before their turn. A body that can
 	// clear/delete needs a presence check even for a key-only range.
@@ -1685,12 +1745,16 @@ func (e *RustEmitter) checkMapRange(node *ast.RangeStmt) bool {
 	// The map runtime models writes as replacement, so a later
 	// rebind cannot recover the original map's identity.
 	root, indexed := rustMapOwner(node.X)
+	sharesOwner := func(lhs ast.Expr) bool {
+		if !indexed {
+			return false
+		}
+		owner, _ := rustMapOwner(lhs)
+		return rustSameBinding(e.pkg.TypesInfo, root, owner)
+	}
 	checkIndexed := func(lhs ast.Expr) {
-		if indexed {
-			owner, _ := rustMapOwner(lhs)
-			if rustSameBinding(e.pkg.TypesInfo, root, owner) {
-				unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot mutate a collection during an indexed map range")
-			}
+		if sharesOwner(lhs) {
+			unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot mutate a collection during an indexed map range")
 		}
 	}
 	checkWrite := func(lhs ast.Expr) {
@@ -1747,11 +1811,13 @@ func (e *RustEmitter) checkMapRange(node *ast.RangeStmt) bool {
 			}
 			mayRemove = true
 			invoke(stmt.Fun)
-			for _, arg := range stmt.Args {
+			for i, arg := range stmt.Args {
 				if ty := info.TypeOf(arg); ty != nil {
 					switch ty.Underlying().(type) {
 					case *types.Map, *types.Slice:
-						checkIndexed(arg)
+						if sharesOwner(arg) && !e.rustSizeOnlyArg(stmt, i) {
+							unsupportedNativeOperator(e.pkg, arg.Pos(), "Rust cannot pass an indexed map range owner to a potentially mutating call")
+						}
 					case *types.Signature:
 						invoke(arg)
 					}
