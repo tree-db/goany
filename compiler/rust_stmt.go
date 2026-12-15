@@ -259,6 +259,9 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 						keyIsStr = isRustStringKey(mapUnderlying.Key())
 						valType = e.qualifiedRustTypeName(mapUnderlying.Elem())
 						zeroVal = rustDefaultForRustType(valType)
+						if valType == "hmap::HashMap" {
+							zeroVal = rustEmptyMap(mapUnderlying.Elem())
+						}
 					}
 				}
 				var keyExpr string

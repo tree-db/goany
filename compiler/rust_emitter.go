@@ -569,40 +569,56 @@ func (e *RustEmitter) needsFieldClone(fieldType types.Type, val string) bool {
 	return true
 }
 
+func rustBasicKeyTypeConst(kind types.BasicKind) int {
+	switch kind {
+	case types.String:
+		return 1
+	case types.Int:
+		return 2
+	case types.Bool:
+		return 3
+	case types.Int8:
+		return 4
+	case types.Int16:
+		return 5
+	case types.Int32:
+		return 6
+	case types.Int64:
+		return 7
+	case types.Uint8:
+		return 8
+	case types.Uint16:
+		return 9
+	case types.Uint32:
+		return 10
+	case types.Uint64:
+		return 11
+	case types.Float32:
+		return 12
+	case types.Float64:
+		return 13
+	}
+	return 1
+}
+
+// A missing map element of map type reads like an empty map. Preserve the
+// inner key tag so subsequent lookups accept the correct Rust key type.
+func rustEmptyMap(t types.Type) string {
+	key := t.Underlying().(*types.Map).Key().Underlying()
+	tag := 100
+	if basic, ok := key.(*types.Basic); ok {
+		tag = rustBasicKeyTypeConst(basic.Kind())
+	}
+	return fmt.Sprintf("hmap::newHashMap(%d)", tag)
+}
+
 // getMapKeyTypeConst returns the integer constant for a map's key type.
 func (e *RustEmitter) getMapKeyTypeConst(mapType *ast.MapType) int {
 	if ident, ok := mapType.Key.(*ast.Ident); ok {
 		if e.pkg != nil && e.pkg.TypesInfo != nil {
 			if tv, ok2 := e.pkg.TypesInfo.Types[ident]; ok2 && tv.Type != nil {
 				if basic, isBasic := tv.Type.Underlying().(*types.Basic); isBasic {
-					switch basic.Kind() {
-					case types.String:
-						return 1
-					case types.Int:
-						return 2
-					case types.Bool:
-						return 3
-					case types.Int8:
-						return 4
-					case types.Int16:
-						return 5
-					case types.Int32:
-						return 6
-					case types.Int64:
-						return 7
-					case types.Uint8:
-						return 8
-					case types.Uint16:
-						return 9
-					case types.Uint32:
-						return 10
-					case types.Uint64:
-						return 11
-					case types.Float32:
-						return 12
-					case types.Float64:
-						return 13
-					}
+					return rustBasicKeyTypeConst(basic.Kind())
 				}
 				if _, isStruct := tv.Type.Underlying().(*types.Struct); isStruct {
 					if e.structKeyTypes == nil {

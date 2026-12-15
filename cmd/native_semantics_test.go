@@ -272,6 +272,25 @@ func main() {
 	}
 }
 
+func TestNativeCppRejectsIndexedFieldAppendCallback(t *testing.T) {
+	const fixture = `package main
+type Item struct{ Bytes []byte }
+func main() {
+	items := make([]Item, 1)
+	items[0].Bytes = []byte{1}
+	update := func() byte { items[0].Bytes[0] = 9; return 2 }
+	copied := append(items[0].Bytes, update())
+	println(copied[0])
+}
+`
+	cli, source, out := nativeSemanticsCLI(t, fixture)
+	cmd := exec.Command(cli, "--source="+source, "--output="+out, "--backend=cpp")
+	got, err := cmd.CombinedOutput()
+	if err == nil || !regexp.MustCompile(`main\.go:7:[0-9]+: C\+\+ byte append to indexed destination`).Match(got) {
+		t.Fatalf("expected positioned diagnostic, got %v\n%s", err, got)
+	}
+}
+
 func TestNativeWideBitClear(t *testing.T) {
 	const fixture = `package main
 
@@ -544,6 +563,15 @@ func main() {
 	nums[1] = make(map[int]int)
 	nums[1][2] = 3
 	fmt.Println(nums[1][2])
+	missing, exists := deep[key("absent")][key("inner")][key("end")]
+	fmt.Println(missing)
+	fmt.Println(exists)
+	missing, exists = nums[7][9]
+	fmt.Println(missing)
+	fmt.Println(exists)
+	missing, exists = nums[1][2]
+	fmt.Println(missing)
+	fmt.Println(exists)
 	flat := make(map[string]int)
 	flat["hit"] = 6
 	value, found := flat[key("hit")]
@@ -579,6 +607,13 @@ func main() {
 	s.Mask &^= replace()
 	fmt.Println(x)
 	fmt.Println(values[0])
+	replaceSlice := func() uint32 { values = []uint32{11, 13}; return 1 }
+	values[0] &^= replaceSlice()
+	fmt.Println(values[0])
+	i := 0
+	changeIndex := func() uint32 { i = 1; return 1 }
+	values[i] &^= changeIndex()
+	fmt.Println(values[1])
 	fmt.Println(s.Mask)
 	var a uint32 = 1
 	var b uint32 = 2
@@ -649,6 +684,18 @@ func TestNativeJSWideConstant(t *testing.T) {
 import "fmt"
 
 func main() {
+	v := 256
+	w := uint8(v)
+	fmt.Println(int(w >> 1))
+	w >>= 1
+	fmt.Println(int(w))
+	count := 1
+	signed := int8(v - 129)
+	signed += 1
+	fmt.Println(int(signed >> count))
+	signed >>= count
+	fmt.Println(int(signed))
+	fmt.Println(int(int16(v * 128) >> 16))
 	var small uint8 = (1<<60 | 7) &^ (1<<60)
 	fmt.Println(int(small))
 	var n uint32 = 1
