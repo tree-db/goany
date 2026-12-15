@@ -131,9 +131,9 @@ func main() {
 	useCpp := useAll || backendSet["cpp"]
 	useCs := useAll || backendSet["cs"]
 	useRust := useAll || backendSet["rust"]
-	useJs := backendSet["js"]             // JS is opt-in, not included in "all"
+	useJs := backendSet["js"]     // JS is opt-in, not included in "all"
 	useJava := backendSet["java"] // Java is opt-in, not included in "all"
-	useGo := backendSet["go"]             // Go is opt-in, not included in "all"
+	useGo := backendSet["go"]     // Go is opt-in, not included in "all"
 
 	// Build shared frontend passes
 	var frontendPasses []compiler.FrontendPass
@@ -383,7 +383,6 @@ func main() {
 			compiler.DebugLogPrintf("Successfully formatted: %s", rustFile)
 		}
 	}
-
 
 	// Use prettier for JS files
 	if useJs {

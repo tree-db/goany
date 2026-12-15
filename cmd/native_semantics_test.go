@@ -61,10 +61,15 @@ func nativeSemanticsDifferential(t *testing.T, fixture string, checks map[string
 	for _, backend := range backends {
 		t.Run(backend, func(t *testing.T) {
 			var tool, extension string
+			var opts []string
 			switch backend {
 			case "cpp":
 				tool, extension = "g++", ".cpp"
-			case "rust":
+			case "rust", "rust-refs":
+				if backend == "rust-refs" {
+					backend = "rust"
+					opts = []string{"--optimize-refs"}
+				}
 				tool, extension = "rustc", ".rs"
 			case "js":
 				tool, extension = "node", ".js"
@@ -78,7 +83,7 @@ func nativeSemanticsDifferential(t *testing.T, fixture string, checks map[string
 				t.Skipf("native tool unavailable: %v", err)
 			}
 
-			nativeSemanticsCommand(t, ".", cli, "--source="+source, "--output="+out, "--backend="+backend)
+			nativeSemanticsCommand(t, ".", cli, append([]string{"--source=" + source, "--output=" + out, "--backend=" + backend}, opts...)...)
 			if check := checks[backend]; check != nil {
 				generated, err := os.ReadFile(out + extension)
 				if err != nil {
@@ -375,6 +380,10 @@ func TestNativeRustStringMapLookup(t *testing.T) {
 import "fmt"
 func main() {
     m := make(map[string]int)
+    nested := make(map[string]map[string]int)
+    nested["outer"] = make(map[string]int)
+    nested["outer"]["inner"] = 17
+    fmt.Println(nested["outer"]["inner"])
     m["hello"]=42
     value, ok:=m["hello"]
     fmt.Println(value)
@@ -385,5 +394,5 @@ func main() {
     fmt.Println(ok)
 }
 `
-	nativeSemanticsDifferential(t, fixture, nil, "rust")
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }
