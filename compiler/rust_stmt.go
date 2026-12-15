@@ -281,16 +281,25 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				// A key call must run once even on a hit. Keep nontrivial map
 				// bases alive across both probes, including nested reads.
 				var setup strings.Builder
+				key := e.mapTemporary(indexExpr)
+				emitKey := func() { fmt.Fprintf(&setup, "%slet %s: Rc<dyn Any> = %s;\n", ind, key, keyExpr) }
+				// Preserve call order, but defer pure nested reads until after
+				// the key runs, since it can insert into the inner map.
+				deferBase := nativeDeferredIndex(e.pkg, indexExpr.X)
+				if deferBase {
+					emitKey()
+				}
 				if _, plain := indexExpr.X.(*ast.Ident); !plain {
 					base := e.mapTemporary(indexExpr)
-					fmt.Fprintf(&setup, "%slet %s = (%s).clone();\n", ind, base, mapName)
+					fmt.Fprintf(&setup, "%slet %s = &(%s);\n", ind, base, mapName)
 					mapName = base
 				}
-				key := e.mapTemporary(indexExpr)
-				fmt.Fprintf(&setup, "%slet %s: Rc<dyn Any> = %s;\n", ind, key, keyExpr)
+				if !deferBase {
+					emitKey()
+				}
 				e.fs.AddTree(IRTree(AssignStatement, KindStmt, Leaf(Identifier, setup.String())))
 				keyExpr = key + ".clone()"
-				mapRef := mapName + ".clone()"
+				mapRef := rustMapRead(mapName)
 				mapOptMeta := &OptMeta{Kind: OptMapOp}
 				if tokStr == ":=" {
 					containsNode := IRTree(AssignStatement, KindStmt,
@@ -1792,7 +1801,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 			keyCastExpr = ".downcast_ref::<" + keyType + ">().unwrap().clone()"
 		}
 
-		mapKeysRef := xCode + ".clone()"
+		mapKeysRef := rustMapRead(xCode)
 		ind4 := ind + "    "
 		ind8 := ind + "        "
 		var children []IRNode
@@ -1875,7 +1884,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Assignment, "="),
 				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "hmap::hashMapGet("+e.rustMapArgument(xCode)+", "+keysVar+"["+loopIdx+" as usize].clone())"+castExpr),
+				Leaf(Identifier, "hmap::hashMapGet("+rustMapRead(xCode)+", "+keysVar+"["+loopIdx+" as usize].clone())"+castExpr),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)

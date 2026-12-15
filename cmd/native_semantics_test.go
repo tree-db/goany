@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -556,6 +557,11 @@ func main() {
 	nested["outer"]["inner"] = 17
 	fmt.Println(nested["outer"]["inner"])
 	m["hello"] = 42
+	mutate := func() string { m["hello"] = 43; return "hello" }
+	fmt.Println(m[mutate()])
+	limits := make(map[string]int8)
+	limits["min"] = -128
+	fmt.Println(limits["min"])
 	value, ok := m["hello"]
 	fmt.Println(value)
 	fmt.Println(ok)
@@ -570,7 +576,11 @@ func main() {
 	fmt.Println(len(m))
 }
 `
-	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){"rust": func(t *testing.T, code string) {
+		if strings.Contains(code, "hashMapGet(m.clone()") || !strings.Contains(code, "hashMapGet(&(m),") {
+			t.Fatal("expected borrowed map lookups in both modes")
+		}
+	}}, "rust", "rust-refs")
 }
 
 func TestNativeRustMapKeyEvaluation(t *testing.T) {
@@ -649,6 +659,17 @@ func main() {
 	fmt.Println(exists)
 	flat := make(map[string]int)
 	flat["hit"] = 6
+	write := func() int { flat["other"] = 7; return 42 }
+	flat["value"] = write()
+	fmt.Println(flat["other"])
+	fmt.Println(flat["value"])
+	nested := make(map[string]map[string]int)
+	nested["a"] = make(map[string]int)
+	next := func() string { nested["a"]["z"] = 7; return "z" }
+	added, seen := nested["a"][next()]
+	fmt.Println(added)
+	fmt.Println(seen)
+	fmt.Println(nested["a"][next()])
 	value, found := flat[key("hit")]
 	fmt.Println(value)
 	fmt.Println(found)
@@ -710,6 +731,11 @@ func main() {
 	fmt.Println(values[0])
 	i := 0
 	changeIndex := func() uint32 { i = 1; return 1 }
+	items := []S{S{Mask:7}, S{Mask:11}}
+	items[i].Mask &^= changeIndex()
+	fmt.Println(items[0].Mask)
+	fmt.Println(items[1].Mask)
+	i = 0
 	values[i] &^= changeIndex()
 	fmt.Println(values[1])
 	fmt.Println(s.Mask)

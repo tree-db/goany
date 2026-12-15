@@ -592,7 +592,7 @@ func (e *JSEmitter) PreVisitPackage(pkg *packages.Package, indent int) {
 	e.currentPackage = pkg.Name
 	// Bindings in Go source must not participate in globalThis lookup by
 	// the preceding runtime, even during the temporal dead zone of a const.
-	if !e.isolateGlobals && (pkg.Name == "globalThis" || (pkg.Name == "main" && pkg.Types != nil && pkg.Types.Scope().Lookup("globalThis") != nil)) {
+	if !e.isolateGlobals && (pkg.Name == "globalThis" || (pkg.Types != nil && pkg.Types.Scope().Lookup("globalThis") != nil)) {
 		e.fs.AddTree(IRNode{Type: Preamble, Kind: KindDecl, Content: "\n(() => {\n"})
 		e.isolateGlobals = true
 	}
@@ -2314,7 +2314,7 @@ func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind, 
 	case *ast.SelectorExpr:
 		// A struct assignment replaces its JS object. Resolve an addressable
 		// field through the current binding after RHS evaluation.
-		if nativeStableTarget(node.Lhs[0]) {
+		if nativeDeferredIndex(e.pkg, node.Lhs[0]) {
 			target := lhs.Serialize()
 			assignment = "(($rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
 			break

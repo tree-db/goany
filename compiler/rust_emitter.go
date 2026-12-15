@@ -290,14 +290,14 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhs ast.Expr, 
 	sliceTempVar := e.mapTemporary(outerIdx)
 
 	// Build the hashMapGet chain to read the slice
-	getExpr := fmt.Sprintf("%s.clone()", rootMapName)
+	getExpr := rootMapName
 	for i, lvl := range levels {
 		castType := "hmap::HashMap"
 		if i == len(levels)-1 {
 			castType = sliceType
 		}
 		innerGetExpr := fmt.Sprintf("hmap::hashMapGet(%s, %s).downcast_ref::<%s>().unwrap().clone()",
-			getExpr, lvl.keyExpr, castType)
+			rustMapRead(getExpr), lvl.keyExpr, castType)
 		getExpr = innerGetExpr
 	}
 	sb.WriteString(fmt.Sprintf("%slet mut %s = %s;\n", ind, sliceTempVar, getExpr))
@@ -319,12 +319,12 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhs ast.Expr, 
 		// Multi-level: extract each intermediate map, modify, write back
 		tempVars := make([]string, len(levels))
 		// Extract maps from outermost to one-before-innermost
-		extractExpr := fmt.Sprintf("%s.clone()", rootMapName)
+		extractExpr := rustMapRead(rootMapName)
 		for i := 0; i < len(levels)-1; i++ {
 			tempVars[i] = e.mapTemporary(outerIdx)
 			sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<hmap::HashMap>().unwrap().clone();\n",
 				ind, tempVars[i], extractExpr, levels[i].keyExpr))
-			extractExpr = fmt.Sprintf("%s.clone()", tempVars[i])
+			extractExpr = rustMapRead(tempVars[i])
 		}
 		// Set slice into innermost map
 		innermostMap := tempVars[len(levels)-2]
@@ -356,14 +356,14 @@ func (e *RustEmitter) typedMapValue(elem types.Type, expr ast.Expr, code string)
 		// Rust declarations. Materialize the checked value at the use site.
 		if v := e.pkg.TypesInfo.Types[expr].Value; v != nil {
 			if b.Info()&types.IsInteger != 0 {
-				return constant.ToInt(v).ExactString() + name
+				return "(" + constant.ToInt(v).ExactString() + name + ")"
 			}
 			if b.Kind() == types.Float32 {
 				f, _ := constant.Float32Val(v)
-				return strconv.FormatFloat(float64(f), 'g', -1, 32) + name
+				return "(" + strconv.FormatFloat(float64(f), 'g', -1, 32) + name + ")"
 			}
 			f, _ := constant.Float64Val(v)
-			return strconv.FormatFloat(f, 'g', -1, 64) + name
+			return "(" + strconv.FormatFloat(f, 'g', -1, 64) + name + ")"
 		}
 		tmp := e.mapTemporary(expr)
 		return "{ let " + tmp + ": " + name + " = " + code + "; " + tmp + " }"
@@ -398,8 +398,12 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 	// Collect the full chain of IndexExprs from the LHS
 	chain := collectMapIndexChain(outerIdxExpr)
 	if len(chain) <= 1 {
-		// Simple case: m[k] = v
-		return fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s.clone()));\n",
+		// A key or RHS call may write to the same map. Evaluate calls
+		// before copying the destination for the functional update.
+		var setup strings.Builder
+		rhsStr = e.prepareMapWrite(&setup, ind, chain, node.Rhs[0], rhsStr)
+		keyExpr = e.captureMapKey(&setup, ind, outerIdxExpr, mapUnderlying.Key())
+		return setup.String() + fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s.clone()));\n",
 			ind, e.mapAssignVar, e.mapAssignVar, keyExpr, rhsStr)
 	}
 
@@ -442,7 +446,7 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 	tempVar := e.mapTemporary(outerIdxExpr)
 
 	// Extract from root map
-	rootMapRef := rootMapName + ".clone()"
+	rootMapRef := rustMapRead(rootMapName)
 	sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<%s>().unwrap().clone();\n",
 		ind, tempVar, rootMapRef, rootKeyExpr, rootValType))
 
@@ -460,7 +464,7 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 					intermKeyExpr := e.captureMapKey(&sb, ind, idx, intermMapUnderlying.Key())
 					intermValType := e.qualifiedRustTypeName(intermMapUnderlying.Elem())
 					innerTemp := e.mapTemporary(idx)
-					intermMapRef := indexPrefix + ".clone()"
+					intermMapRef := rustMapRead(indexPrefix)
 					sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<%s>().unwrap().clone();\n",
 						ind, innerTemp, intermMapRef, intermKeyExpr, intermValType))
 					writeBack = append(writeBack, fmt.Sprintf("%s%s = hmap::hashMapSet(%s.clone(), %s, Rc::new(%s));\n", ind, indexPrefix, indexPrefix, intermKeyExpr, innerTemp))
@@ -1386,7 +1390,16 @@ func (e *RustEmitter) PostVisitFuncDeclSignatureTypeParamsList(node *ast.Field, 
 		}
 		optMeta.IsReadOnly = isRefOpt
 		optMeta.IsMutRef = isMutRefOpt
-		// Always emit base form; RefOptPass transforms to &T / &mut T
+		// Map reads are borrowed even without the optional reference pass.
+		// Otherwise a value-producing range copies the entire table per key.
+		if paramIdx == 0 && !e.Opt.OptimizeRefs {
+			switch e.Opt.refOptCurrentFunc {
+			case "hmap.hashMapGet", "hmap.hashMapLen", "hmap.hashMapContains", "hmap.hashMapKeys":
+				e.fs.AddTree(IRTree(Identifier, TagIdent, Leaf(Identifier, escapedName+": &"+typeStr)))
+				paramIdx++
+				continue
+			}
+		}
 		paramNode := IRTree(Identifier, TagIdent,
 			LeafTag(Keyword, "mut", TagRust),
 			Leaf(WhiteSpace, " "),
