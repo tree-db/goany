@@ -759,6 +759,16 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			return
 		}
 	}
+	// A Number product can round away low bits before a mask is
+	// applied. imul computes the low 32 bits directly.
+	if kind := jsBasicKind(e.getExprGoType(node)); node.Op == token.MUL && jsFixedWidthInteger(kind) {
+		if v, ok := exactInteger(e.pkg, node); ok {
+			e.fs.AddLeaf("("+v+")", KindExpr, nil)
+		} else {
+			e.fs.AddLeaf(jsNormalizeInteger("$goanyMath.imul("+left+", "+right+")", kind), KindExpr, nil)
+		}
+		return
+	}
 	if isBitwiseOperator(node.Op) {
 		kind := jsBasicKind(e.getExprGoType(node))
 		if node.Op == token.AND_NOT && !jsFixedWidthInteger(kind) {
@@ -1931,6 +1941,14 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			op := strings.TrimSuffix(tokStr, "=")
 			e.emitJSCompoundAssign(node, tokens[0], ind, rhsStr, func(value, rhsStr string) string {
 				return "$goanyMath.fround(" + value + " " + op + " " + rhsStr + ")"
+			})
+			return
+		}
+	}
+	if node.Tok == token.MUL_ASSIGN {
+		if kind := jsBasicKind(e.getExprGoType(node.Lhs[0])); jsFixedWidthInteger(kind) {
+			e.emitJSCompoundAssign(node, tokens[0], ind, rhsStr, func(value, rhs string) string {
+				return jsNormalizeInteger("$goanyMath.imul("+value+", "+rhs+")", kind)
 			})
 			return
 		}

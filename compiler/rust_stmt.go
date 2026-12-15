@@ -1510,9 +1510,10 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 	}
 	loopVar := escapeRustKeyword(loopIdent.Name)
 
-	// Get start value — accept literals, identifiers, or other simple expressions
-	startVal := e.exprToRustCode(assignStmt.Rhs[0])
-	if startVal == "" {
+	// Keep the range shortcut for constant int bounds. A dynamic
+	// initializer must use the normal emitter, including checked shifts.
+	startVal, constantStart := exactInteger(e.pkg, assignStmt.Rhs[0])
+	if !constantStart || !types.Identical(e.pkg.TypesInfo.TypeOf(loopIdent), types.Typ[types.Int]) {
 		return IRNode{}
 	}
 
@@ -1628,66 +1629,6 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 	}
 
 	return IRNode{}
-}
-
-// exprToRustCode converts a simple AST expression to a Rust code string.
-func (e *RustEmitter) exprToRustCode(expr ast.Expr) string {
-	expr = ast.Unparen(expr)
-	if lit, ok := expr.(*ast.BasicLit); ok {
-		return lit.Value
-	}
-	if ident, ok := expr.(*ast.Ident); ok {
-		return escapeRustKeyword(ident.Name)
-	}
-	// SelectorExpr: a.b
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		xCode := e.exprToRustCode(sel.X)
-		if xCode != "" {
-			return fmt.Sprintf("%s.%s", xCode, sel.Sel.Name)
-		}
-	}
-	if call, ok := expr.(*ast.CallExpr); ok {
-		// len() call
-		if fun, ok := call.Fun.(*ast.Ident); ok && fun.Name == "len" {
-			if len(call.Args) == 1 {
-				argCode := e.exprToRustCode(call.Args[0])
-				if argCode != "" {
-					// Check if argument is a string
-					argType := e.getExprGoType(call.Args[0])
-					if argType != nil {
-						if basic, ok := argType.Underlying().(*types.Basic); ok && basic.Kind() == types.String {
-							return fmt.Sprintf("%s.len() as i32", argCode)
-						}
-					}
-					return fmt.Sprintf("len(&%s.clone())", argCode)
-				}
-			}
-		}
-		// int() type cast
-		if fun, ok := call.Fun.(*ast.Ident); ok && fun.Name == "int" {
-			if len(call.Args) == 1 {
-				argCode := e.exprToRustCode(call.Args[0])
-				if argCode != "" {
-					return fmt.Sprintf("%s as i32", argCode)
-				}
-			}
-		}
-	}
-	// Binary expression: a + b, a - b, etc.
-	if bin, ok := expr.(*ast.BinaryExpr); ok {
-		xCode := e.exprToRustCode(bin.X)
-		yCode := e.exprToRustCode(bin.Y)
-		if xCode != "" && yCode != "" {
-			if bin.Op == token.AND_NOT {
-				if v, ok := exactInteger(e.pkg, bin.Y); ok {
-					yCode = v
-				}
-				return fmt.Sprintf("((%s) & !(%s))", xCode, yCode)
-			}
-			return fmt.Sprintf("((%s) %s (%s))", xCode, bin.Op.String(), yCode)
-		}
-	}
-	return ""
 }
 
 // ============================================================
