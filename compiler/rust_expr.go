@@ -1089,6 +1089,9 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 				keyIsStr = isRustStringKey(mapUnderlying.Key())
 			}
 		}
+		// Keep the complete outer pair for assignments and comma-ok reads.
+		// Visiting an index within the key can overwrite the earlier base.
+		e.lastIndexXCode, e.lastIndexKeyCode = xCode, idxCode
 		// Map read: hashMapGet(m, Rc::new(key))
 		var keyExpr string
 		if keyIsStr {

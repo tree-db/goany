@@ -245,8 +245,8 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			if e.isMapTypeExpr(indexExpr.X) {
 				valName := exprToString(node.Lhs[0])
 				okName := exprToString(node.Lhs[1])
-				mapName := exprToString(indexExpr.X)
-				keyStr := exprToString(indexExpr.Index)
+				mapName := e.lastIndexXCode
+				keyStr := e.lastIndexKeyCode
 
 				mapGoType := e.getExprGoType(indexExpr.X)
 				keyCast := ""
@@ -265,7 +265,7 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				if keyIsStr {
 					keyExpr = fmt.Sprintf("Rc::new((%s).to_string())", keyStr)
 				} else {
-					keyExpr = fmt.Sprintf("Rc::new(%s%s)", keyStr, keyCast)
+					keyExpr = fmt.Sprintf("Rc::new((%s)%s)", keyStr, keyCast)
 				}
 
 				castExpr := ""
@@ -273,6 +273,18 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 					castExpr = fmt.Sprintf(".downcast_ref::<%s>().unwrap().clone()", valType)
 				}
 
+				// A key call must run once even on a hit. Keep nontrivial map
+				// bases alive across both probes, including nested reads.
+				var setup strings.Builder
+				if _, plain := indexExpr.X.(*ast.Ident); !plain {
+					base := e.mapTemporary(indexExpr)
+					fmt.Fprintf(&setup, "%slet %s = (%s).clone();\n", ind, base, mapName)
+					mapName = base
+				}
+				key := e.mapTemporary(indexExpr)
+				fmt.Fprintf(&setup, "%slet %s: Rc<dyn Any> = %s;\n", ind, key, keyExpr)
+				e.fs.AddTree(IRTree(AssignStatement, KindStmt, Leaf(Identifier, setup.String())))
+				keyExpr = key + ".clone()"
 				mapRef := mapName + ".clone()"
 				mapOptMeta := &OptMeta{Kind: OptMapOp}
 				if tokStr == ":=" {

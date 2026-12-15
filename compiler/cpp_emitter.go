@@ -486,6 +486,13 @@ inline std::vector<std::uint8_t> append(const std::vector<std::uint8_t>& vec,
 template <std::size_t N>
 void goany_append_byte_items(std::vector<std::uint8_t>& vec,
                             const std::array<std::uint8_t, N>& elements) {
+  // Go grows small byte slices in at least eight-byte allocation units.
+  // Avoid repeated reallocations on the first few appends to a short key.
+  if constexpr (N <= 8) {
+    if (vec.capacity() < 8 && N > vec.capacity() - vec.size()) {
+      vec.reserve(8);
+    }
+  }
   if constexpr (N == 1) {
     vec.push_back(elements.front());
   } else {
@@ -1213,6 +1220,18 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 	helper := "goany_append_bytes"
 	if nativeStableTarget(node.Args[0]) {
 		capture, closeCapture = "std::forward_as_tuple(", "), "
+	} else if _, indexed := ast.Unparen(node.Args[0]).(*ast.IndexExpr); indexed {
+		// A callback may mutate the backing bytes or invalidate a reference
+		// into the outer vector. Neither an early copy nor a borrow is safe.
+		for _, arg := range node.Args[1:] {
+			ast.Inspect(arg, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if ok && !e.pkg.TypesInfo.Types[call.Fun].IsType() && e.pkg.TypesInfo.Types[call].Value == nil {
+					unsupportedNativeOperator(e.pkg, call.Pos(), "C++ byte append to indexed destination with a call requires shared slice storage")
+				}
+				return true
+			})
+		}
 	}
 	if e.selfAppendByteCall == node {
 		helper = "goany_append_bytes_in_place"
@@ -1240,6 +1259,10 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 	} else {
 		children = append(children, Leaf(Identifier, fmt.Sprintf("std::array<std::uint8_t, %d>{", len(args)-1)))
 		for i, arg := range args[1:] {
+			// Only the checked result is guaranteed to fit in a byte.
+			if value, ok := exactInteger(e.pkg, node.Args[i+1]); ok {
+				arg = Leaf(Identifier, value)
+			}
 			if i != 0 {
 				children = append(children, Leaf(Comma, ", "))
 			}
