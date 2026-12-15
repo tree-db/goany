@@ -1095,7 +1095,13 @@ func (e *JSEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 						if value, ok := e.jsFloat32Constant(node); ok {
 							e.fs.AddLeaf(value, TagLiteral, nil)
 						} else {
-							e.fs.AddTree(jsRoundFloat32(collectToNode(tokens[1:])))
+							operand := collectToNode(tokens[1:])
+							// The operand's Go integer arithmetic wraps before
+							// conversion to float32, including a high-bit carry.
+							if kind := jsBasicKind(e.getExprGoType(node.Args[0])); jsFixedWidthInteger(kind) {
+								operand = Leaf(Identifier, jsNormalizeInteger(operand.Serialize(), kind))
+							}
+							e.fs.AddTree(jsRoundFloat32(operand))
 						}
 						return
 					}

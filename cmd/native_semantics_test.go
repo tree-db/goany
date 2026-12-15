@@ -735,6 +735,9 @@ type S struct{ Mask uint32 }
 
 func main() {
 	var max uint32 = 4294967295
+	fmt.Println(float32(max+1) == 0)
+	var signed int8 = 127
+	fmt.Println(float32(signed+1) == -128)
 	fmt.Println(max*max &^ 2)
 	var y uint32 = 1
 	y &^= max*max
@@ -911,4 +914,14 @@ func main() {
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
+func TestNativeRustRejectsCompoundMapWrite(t *testing.T) {
+	fixture := "package main\nfunc main() { m := make(map[string]uint32); m[\"k\"] = 5; m[\"k\"] += 2 }\n"
+	cli, source, out := nativeSemanticsCLI(t, fixture)
+	cmd := exec.Command(cli, "--source="+source, "--output="+out, "--backend=rust")
+	got, err := cmd.CombinedOutput()
+	if err == nil || !regexp.MustCompile(`main\.go:2:[0-9]+: Rust compound map assignments are unsupported`).Match(got) {
+		t.Fatalf("expected positioned diagnostic, got %v\n%s", err, got)
+	}
 }

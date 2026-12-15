@@ -999,3 +999,10 @@ Counted loops with a dynamic bound such as `i < n &^ 1` recheck the
 condition on each iteration. Only constant bounds can use the integer
 range shortcut. For indexed compound assignment, generated match bindings
 avoid shadowing the slice identifier.
+
+### Map updates
+
+Map reads borrow the map in both reference modes. Writes replace the
+map with the result of a setter. Compound map assignments such as
+`m[k] += x` are rejected at the operator. For simple keys and values,
+use an explicit read, compute the new value, and assign it to the key.
