@@ -1170,7 +1170,11 @@ func (e *JSEmitter) PostVisitSelectorExpr(node *ast.SelectorExpr, indent int) {
 		// Package selector like fmt is suppressed
 		e.fs.AddTree(IRTree(SelectorExpression, KindExpr, Leaf(Identifier, loweredSel)))
 	} else {
-		e.fs.AddTree(IRTree(SelectorExpression, KindExpr, Leaf(Identifier, loweredX), Leaf(Dot, "."), Leaf(Identifier, loweredSel)))
+		base := Leaf(Identifier, loweredX)
+		if len(tokens) != 0 && loweredX == xCode {
+			base = tokens[0]
+		}
+		e.fs.AddTree(IRTree(SelectorExpression, KindExpr, base, Leaf(Dot, "."), Leaf(Identifier, loweredSel)))
 	}
 }
 
@@ -1236,7 +1240,7 @@ func (e *JSEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 			}
 		}
 		e.fs.AddTree(IRTree(IndexExpression, KindExpr,
-			Leaf(Identifier, xCode),
+			tokens[0],
 			Leaf(LeftBracket, "["),
 			Leaf(Identifier, idxCode),
 			Leaf(RightBracket, "]"),
@@ -2294,34 +2298,46 @@ func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind, 
 		} else {
 			assignment = target + " = " + value(target, "("+rhs+")")
 		}
-	case *ast.IndexExpr:
-		indexed := ast.Unparen(node.Lhs[0]).(*ast.IndexExpr)
-		if nativeStableTarget(indexed.X) {
-			// Evaluate an index call once before the RHS, but read a
-			// replaceable variable or field from its current binding.
-			base, index := lhs.Children[0].Serialize(), lhs.Children[2].Serialize()
-			target := base + "[$index]"
-			if nativeDeferredIndex(e.pkg, indexed.Index) {
-				assignment = "(($rhs) => { const $index = " + index + "; " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
-			} else {
-				assignment = "(($index, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + index + ", " + rhs + ")"
+	case *ast.IndexExpr, *ast.SelectorExpr:
+		// Go evaluates index calls before RHS calls, but updates the
+		// current storage. Capture effects in order and reconstruct the
+		// path after the RHS, even if it replaced the containing struct.
+		var params, args, locals []string
+		var path func(ast.Expr, IRNode) string
+		path = func(expr ast.Expr, ir IRNode) string {
+			ir = unparenNativeTarget(ir)
+			switch x := ast.Unparen(expr).(type) {
+			case *ast.Ident:
+				return ir.Serialize()
+			case *ast.SelectorExpr:
+				if len(ir.Children) >= 3 {
+					return path(x.X, ir.Children[0]) + "." + ir.Children[2].Serialize()
+				}
+			case *ast.IndexExpr:
+				if len(ir.Children) >= 3 {
+					base := path(x.X, ir.Children[0])
+					index := ir.Children[2].Serialize()
+					name := fmt.Sprintf("$index%d", len(params)+len(locals))
+					if nativeDeferredIndex(e.pkg, x.Index) {
+						locals = append(locals, "const "+name+" = "+index+"; ")
+					} else {
+						params = append(params, name)
+						args = append(args, index)
+					}
+					return base + "[" + name + "]"
+				}
 			}
-			break
+			if nativeDeferredIndex(e.pkg, expr) {
+				return ir.Serialize()
+			}
+			params = append(params, "$base")
+			args = append(args, ir.Serialize())
+			return "$base"
 		}
-		target := "$base[$index]"
-		assignment = "(($base, $index, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" +
-			lhs.Children[0].Serialize() + ", " + lhs.Children[2].Serialize() + ", " + rhs + ")"
-	case *ast.SelectorExpr:
-		// A struct assignment replaces its JS object. Resolve an addressable
-		// field through the current binding after RHS evaluation.
-		if nativeDeferredIndex(e.pkg, node.Lhs[0]) {
-			target := lhs.Serialize()
-			assignment = "(($rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
-			break
-		}
-		target := "$base." + lhs.Children[2].Serialize()
-		assignment = "(($base, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" +
-			lhs.Children[0].Serialize() + ", " + rhs + ")"
+		target := path(node.Lhs[0], lhs)
+		params = append(params, "$rhs")
+		args = append(args, rhs)
+		assignment = "((" + strings.Join(params, ", ") + ") => { " + strings.Join(locals, "") + target + " = " + value(target, "$rhs") + "; })(" + strings.Join(args, ", ") + ")"
 	default:
 		unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript "+node.Tok.String()+" assignment target is unsupported")
 	}
