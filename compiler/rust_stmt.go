@@ -307,101 +307,29 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 					mapName = base
 				}
 				fmt.Fprintf(&setup, "%slet %s: Rc<dyn Any> = %s;\n", ind, key, keyExpr)
-				e.fs.AddTree(IRTree(AssignStatement, KindStmt, Leaf(Identifier, setup.String())))
-				keyExpr = key + ".clone()"
-				mapRef := rustMapRead(mapName)
-				mapOptMeta := &OptMeta{Kind: OptMapOp}
+				// Evaluate both probes before binding either result. In a
+				// nested scope either name can hide the input map or key.
+				present := e.mapTemporary(indexExpr)
+				ref := rustMapRead(mapName)
+				fmt.Fprintf(&setup, "%slet %s = hmap::hashMapContains(%s, %s.clone());\n", ind, present, ref, key)
+				lhs := []string{valName, okName}
+				prefix := ""
 				if tokStr == ":=" {
-					containsNode := IRTree(AssignStatement, KindStmt,
-						Leaf(WhiteSpace, ind),
-						LeafTag(Keyword, "let", TagRust),
-						Leaf(WhiteSpace, " "),
-						LeafTag(Keyword, "mut", TagRust),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, okName),
-						Leaf(WhiteSpace, " "),
-						Leaf(Assignment, "="),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, "hmap::hashMapContains("+mapRef+", "+keyExpr+")"),
-						Leaf(Semicolon, ";"),
-						Leaf(NewLine, "\n"),
-					)
-					containsNode.OptMeta = mapOptMeta
-					e.fs.AddTree(containsNode)
-					getNode := IRTree(AssignStatement, KindStmt,
-						Leaf(WhiteSpace, ind),
-						LeafTag(Keyword, "let", TagRust),
-						Leaf(WhiteSpace, " "),
-						LeafTag(Keyword, "mut", TagRust),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, valName),
-						Leaf(WhiteSpace, " "),
-						Leaf(Assignment, "="),
-						Leaf(WhiteSpace, " "),
-						Leaf(IfKeyword, "if"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, okName),
-						Leaf(WhiteSpace, " "),
-						Leaf(LeftBrace, "{"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, "hmap::hashMapGet("+mapRef+", "+keyExpr+")"+castExpr),
-						Leaf(WhiteSpace, " "),
-						Leaf(RightBrace, "}"),
-						Leaf(WhiteSpace, " "),
-						Leaf(ElseKeyword, "else"),
-						Leaf(WhiteSpace, " "),
-						Leaf(LeftBrace, "{"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, zeroVal),
-						Leaf(WhiteSpace, " "),
-						Leaf(RightBrace, "}"),
-						Leaf(Semicolon, ";"),
-						Leaf(NewLine, "\n"),
-					)
-					getNode.OptMeta = mapOptMeta
-					e.fs.AddTree(getNode)
-				} else {
-					containsNode := IRTree(AssignStatement, KindStmt,
-						Leaf(WhiteSpace, ind),
-						Leaf(Identifier, okName),
-						Leaf(WhiteSpace, " "),
-						Leaf(Assignment, "="),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, "hmap::hashMapContains("+mapRef+", "+keyExpr+")"),
-						Leaf(Semicolon, ";"),
-						Leaf(NewLine, "\n"),
-					)
-					containsNode.OptMeta = mapOptMeta
-					e.fs.AddTree(containsNode)
-					getNode := IRTree(AssignStatement, KindStmt,
-						Leaf(WhiteSpace, ind),
-						Leaf(Identifier, valName),
-						Leaf(WhiteSpace, " "),
-						Leaf(Assignment, "="),
-						Leaf(WhiteSpace, " "),
-						Leaf(IfKeyword, "if"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, okName),
-						Leaf(WhiteSpace, " "),
-						Leaf(LeftBrace, "{"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, "hmap::hashMapGet("+mapRef+", "+keyExpr+")"+castExpr),
-						Leaf(WhiteSpace, " "),
-						Leaf(RightBrace, "}"),
-						Leaf(WhiteSpace, " "),
-						Leaf(ElseKeyword, "else"),
-						Leaf(WhiteSpace, " "),
-						Leaf(LeftBrace, "{"),
-						Leaf(WhiteSpace, " "),
-						Leaf(Identifier, zeroVal),
-						Leaf(WhiteSpace, " "),
-						Leaf(RightBrace, "}"),
-						Leaf(Semicolon, ";"),
-						Leaf(NewLine, "\n"),
-					)
-					getNode.OptMeta = mapOptMeta
-					e.fs.AddTree(getNode)
+					prefix = "let "
+					for i, name := range lhs {
+						if name != "_" {
+							lhs[i] = "mut " + name
+						}
+					}
 				}
+				value := "()"
+				if valName != "_" {
+					value = fmt.Sprintf("if %s { hmap::hashMapGet(%s, %s)%s } else { %s }", present, ref, key, castExpr, zeroVal)
+				}
+				fmt.Fprintf(&setup, "%s%s(%s, %s) = (%s, %s);\n", ind, prefix, lhs[0], lhs[1], value, present)
+				assignment := IRTree(AssignStatement, KindStmt, Leaf(Identifier, setup.String()))
+				assignment.OptMeta = &OptMeta{Kind: OptMapOp}
+				e.fs.AddTree(assignment)
 				return
 			}
 		}
