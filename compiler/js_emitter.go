@@ -861,6 +861,9 @@ func (e *JSEmitter) safeIntegerConstant(expr ast.Expr) (string, bool) {
 		return "", false
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
+	if n < 0 {
+		v = "(" + v + ")"
+	}
 	return v, err == nil && n >= -(1<<53)+1 && n <= (1<<53)-1
 }
 

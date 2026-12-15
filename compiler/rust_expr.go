@@ -1051,7 +1051,7 @@ func (e *RustEmitter) PostVisitIndexExprIndex(node *ast.IndexExpr, indent int) {
 		if e.lhsIndices == nil {
 			e.lhsIndices = make(map[*ast.IndexExpr]string)
 		}
-		e.lhsIndices[node] = e.lastIndexKeyCode
+		e.lhsIndices[node] = e.Opt.mapOperand(idxNode)
 	}
 }
 
@@ -1071,6 +1071,8 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 	}
 
 	if e.isMapTypeExpr(node.X) {
+		idxCode = e.Opt.mapOperand(idxNode)
+		xCode = e.Opt.mapOperand(xNode)
 		mapGoType := e.getExprGoType(node.X)
 		valType := "Rc<dyn Any>"
 		keyCast := ""

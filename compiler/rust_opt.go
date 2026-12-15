@@ -32,9 +32,9 @@ type RustOptState struct {
 	currentAssignLhsNames     map[string]bool
 	funcLitDepth              int
 	currentCallArgIdentsStack []map[string]int
-	currentCalleeName string
-	currentCalleeKey  string
-	currentParamIndex int
+	currentCalleeName         string
+	currentCalleeKey          string
+	currentParamIndex         int
 	// Callee info save/restore stacks for nested calls
 	calleeNameStack []string
 	calleeKeyStack  []string
@@ -43,7 +43,7 @@ type RustOptState struct {
 	moveOptActive              bool
 	moveOptModifiedCounts      map[string]int
 	moveOptTempExtractions     []TempExtraction // structured extraction info for CloneMovePass
-	moveOptInsideExtractedCall bool              // true when emitting args of an extracted nested call
+	moveOptInsideExtractedCall bool             // true when emitting args of an extracted nested call
 
 	// Return temp extraction: extract later return results into temps so first result can be moved
 	// Pattern: return c, c.Memory[addr] → let __mv0: u8 = c.Memory[addr]; return (c, __mv0);
@@ -394,4 +394,43 @@ func (o *RustOptState) exprToRustCodeOpt(expr ast.Expr) string {
 		return "(" + inner + ")"
 	}
 	return ""
+}
+
+// Use the same analysis for declarations and map operands that have to be
+// serialized before the final IR pass.
+func (o *RustOptState) referenceParam(key string, i int) paramInfo {
+	if o.OptimizeRefs && o.refOptReadOnly != nil && i >= 0 {
+		if flags := o.refOptReadOnly.ReadOnly[key]; i < len(flags) && flags[i] {
+			return paramInfo{IsReadOnly: true}
+		}
+		if flags := o.refOptReadOnly.MutRef[key]; i < len(flags) && flags[i] {
+			return paramInfo{IsMutRef: true}
+		}
+	}
+	return paramInfo{}
+}
+
+// Map lowering captures operands in evaluation order as text. Apply the
+// normal call argument rewrite bottom-up while the metadata still exists.
+func (o *RustOptState) mapOperand(node IRNode) string {
+	if !o.OptimizeRefs || o.refOptReadOnly == nil {
+		return node.Serialize()
+	}
+	pass := RefOptPass{Tag: TagRust, Enabled: true}
+	var visit func(IRNode) IRNode
+	visit = func(n IRNode) IRNode {
+		if len(n.Children) != 0 {
+			n.Children = append([]IRNode(nil), n.Children...)
+			for i, child := range n.Children {
+				n.Children[i] = visit(child)
+			}
+			n.Content = n.Serialize()
+		}
+		if m := n.OptMeta; m != nil && m.Kind == OptCallArg {
+			flags := o.referenceParam(m.FuncKey, m.ParamIndex)
+			n = pass.transformRustCallArg(n, &flags)
+		}
+		return n
+	}
+	return visit(node).Serialize()
 }
