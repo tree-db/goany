@@ -704,5 +704,7 @@ auto val = std::any_cast<int>(std::any(x));
 ### Integer bit clear
 
 Go's `x &^ y` becomes `x & ~(y)` with Go's grouping. Compound `&^=`
-selects its target once before evaluating the right-hand side. Map element
-targets are reported at the Go operator position.
+evaluates a slice index once and accesses the element after evaluating the
+right-hand side, which may have grown the slice. Use variables, fields or
+a single index into a slice variable or field. Map elements, nested indices
+and temporary bases are diagnosed at the Go operator position.

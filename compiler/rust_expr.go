@@ -137,6 +137,15 @@ func (e *RustEmitter) PostVisitBinaryExprRight(node ast.Expr, indent int) {
 	}
 }
 
+// Match the runtime signature even if a parent flattens this expression
+// before the reference optimization pass can visit it.
+func (e *RustEmitter) rustMapArgument(code string) string {
+	if e.Opt.OptimizeRefs {
+		return "&(" + code + ")"
+	}
+	return code + ".clone()"
+}
+
 func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitBinaryExpr))
 	var leftNode, rightNode IRNode
@@ -151,11 +160,24 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	op := node.Op.String()
 	if node.Op == token.AND_NOT {
 		op = "&"
+		// Without an explicit width, two folded constants default to i32
+		// in Rust even when the Go expression has a wider unsigned type.
+		suffix := ""
+		if typ := e.getExprGoType(node); typ != nil {
+			if basic, ok := typ.Underlying().(*types.Basic); ok && basic.Info()&types.IsUntyped == 0 {
+				switch basic.Kind() {
+				case types.Uint:
+					suffix = "u32" // Goany maps Go uint to Rust u32.
+				case types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+					suffix = getRustValueTypeCast(basic)
+				}
+			}
+		}
 		if v, ok := exactInteger(e.pkg, node.X); ok {
-			leftNode = Leaf(Identifier, v)
+			leftNode = Leaf(Identifier, v+suffix)
 		}
 		if v, ok := exactInteger(e.pkg, node.Y); ok {
-			rightNode = Leaf(Identifier, v)
+			rightNode = Leaf(Identifier, v+suffix)
 		}
 	}
 
@@ -546,7 +568,7 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 				lenNode := IRTree(CallExpression, KindExpr,
 					Leaf(Identifier, "hmap::hashMapLen"),
 					Leaf(LeftParen, "("),
-					Leaf(Identifier, argsStr+".clone()"),
+					Leaf(Identifier, e.rustMapArgument(argsStr)),
 					Leaf(RightParen, ")"),
 				)
 				lenNode.OptMeta = &OptMeta{Kind: OptMapOp}
@@ -678,7 +700,7 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Identifier, "hmap::hashMapClear"),
 				Leaf(LeftParen, "("),
-				Leaf(Identifier, "&"+mapName),
+				Leaf(Identifier, e.rustMapArgument(mapName)),
 				Leaf(RightParen, ")"),
 			)
 			clearNode.OptMeta = &OptMeta{Kind: OptMapOp}
@@ -1064,12 +1086,7 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 		if valType != "Rc<dyn Any>" {
 			castExpr = fmt.Sprintf(".downcast_ref::<%s>().unwrap().clone()", valType)
 		}
-		mapRef := xCode + ".clone()"
-		// A parent (e.g. Println) may flatten the expression before the IR
-		// pass sees it. Emit the runtime's argument type at the read site.
-		if e.Opt.OptimizeRefs {
-			mapRef = "&(" + xCode + ")"
-		}
+		mapRef := e.rustMapArgument(xCode)
 		token := IRTree(IndexExpression, KindExpr,
 			Leaf(Identifier, "hmap::hashMapGet"),
 			Leaf(LeftParen, "("),
