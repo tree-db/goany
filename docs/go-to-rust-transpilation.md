@@ -1021,7 +1021,9 @@ through aliases. The analysis cannot see through arbitrary callbacks or
 indirect aliases.
 
 The emitter only substitutes parameterless local closure bodies at direct
-calls. Expansions that repeatedly duplicate large nested bodies keep the
-binding, so a captured mutable borrow may still conflict with intervening
-access. Taking the closure as a value also keeps the binding. Reassigning that
+calls. Repeated substitutions over 4 KiB keep a shared binding when no
+variables are captured. For captured variables the emitter keeps each
+borrow local to its call. It rejects repeated substitutions above 1 MiB
+per captured closure, including nested expansions. Taking the closure as
+a value also keeps the binding. Reassigning that
 binding is unsupported because distinct Rust closures have distinct types.

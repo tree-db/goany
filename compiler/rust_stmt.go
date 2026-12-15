@@ -2365,15 +2365,6 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit, r
 			return true
 		})
 	}
-	// Earlier substitutions are already in the rendered body. Limit their
-	// duplication across calls, or a chain of closures can grow exponentially.
-	// Scale the allowance with the original source, never with expanded
-	// callees. A large direct body may need short-lived mutable borrows
-	// at each call site. Keeping it bound could extend them across reads.
-	maxRepeatedBytes := max(4096, 16*int(lit.End()-lit.Pos()))
-	if len(calls) > 1 && renderedBytes > maxRepeatedBytes/len(calls) {
-		return false
-	}
 	for use, obj := range info.Uses {
 		if obj != info.Defs[name] {
 			continue
@@ -2390,6 +2381,27 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit, r
 			if bound != capture {
 				return false
 			}
+		}
+	}
+	// Count bytes after nested substitutions. A closure with no captured
+	// variables can share a binding. A captured closure must keep each
+	// call's borrows local, even with many direct calls. Diagnose excessive
+	// duplication instead of silently extending a borrow across calls.
+	const shareAfter = 4096
+	const maxCapturedExpansion = 1 << 20
+	if len(calls) > 1 && renderedBytes > shareAfter/len(calls) {
+		capturesVar := false
+		for capture := range captures {
+			if _, ok := capture.(*types.Var); ok {
+				capturesVar = true
+				break
+			}
+		}
+		if !capturesVar {
+			return false
+		}
+		if renderedBytes > maxCapturedExpansion/len(calls) {
+			unsupportedNativeOperator(e.pkg, name.Pos(), "Rust captured closure expansion exceeds 1 MiB")
 		}
 	}
 	if e.localClosureCaptures == nil {

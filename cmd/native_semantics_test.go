@@ -1052,6 +1052,12 @@ func TestNativeRustLargeMutableClosure(t *testing.T) {
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }
 
+func TestNativeRustRepeatedCaptureReads(t *testing.T) {
+	fixture := "package main\nimport \"fmt\"\nfunc main(){ x:=0; sum:=0; f:=func(){x++}\n" +
+		strings.Repeat("f();sum+=x\n", 1000) + "fmt.Println(sum) }\n"
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
 func TestNativeRustClosureExpansion(t *testing.T) {
 	var src strings.Builder
 	src.WriteString(`package main
@@ -1180,6 +1186,7 @@ func main(){ f:=func() int{return 7}; g:=f; fmt.Println(g()) }
 
 func TestNativeRustRejectsRebinding(t *testing.T) {
 	for _, tc := range []struct{ body, reason string }{
+		{"x:=0; f:=func(){" + strings.Repeat("x++;", 300) + "};" + strings.Repeat("f();", 1000) + "println(x)", "Rust captured closure expansion exceeds 1 MiB"},
 		{"m:=map[int]int{1:10,2:20}; sum:=0; for _,v:=range m { sum+=v; m=make(map[int]int) }; println(sum)", "collection mutation during iteration"},
 		{"type T struct{ M map[int]int }; s:=T{M:make(map[int]int)}; for _,v:=range s.M { println(v); s.M=make(map[int]int) }", "Rust cannot rebind a ranged map"},
 		{"m:=make(map[int]map[int]int); for _,v:=range m[0]{println(v);m[0][1]=5}", "Rust cannot mutate a collection during an indexed map range"},
