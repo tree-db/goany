@@ -659,6 +659,19 @@ func main() {
 	fmt.Println(exists)
 	flat := make(map[string]int)
 	flat["hit"] = 6
+	keys := []string{"first"}
+	index := func() int {fmt.Println("index"); return 0}
+	flat[keys[index()]] = 3
+	fmt.Println(flat["first"])
+	str := "abc"
+	bytes := make(map[string]byte)
+	bytes["x"] = str[0]
+	fmt.Println(bytes["x"])
+	indices := make(map[int]int)
+	i := 0
+	move := func() int { i = 1; return 9 }
+	indices[int(i)] = move()
+	fmt.Println(indices[1])
 	write := func() int { flat["other"] = 7; return 42 }
 	flat["value"] = write()
 	fmt.Println(flat["other"])
@@ -670,6 +683,13 @@ func main() {
 	fmt.Println(added)
 	fmt.Println(seen)
 	fmt.Println(nested["a"][next()])
+	outer := func() string { fmt.Println("outer"); return "a" }
+	nested["a"] = make(map[string]int)
+	fmt.Println(nested[outer()][next()])
+	nested["a"] = make(map[string]int)
+	added, seen = nested[outer()][next()]
+	fmt.Println(added)
+	fmt.Println(seen)
 	value, found := flat[key("hit")]
 	fmt.Println(value)
 	fmt.Println(found)
@@ -856,4 +876,25 @@ func main() {
 	x <<= neg+neg
 	fmt.Println(x)
 }`, nil, "js")
+}
+
+func TestNativeRustWideShift(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+	var x uint32 = 7
+	n := 32
+	fmt.Println(x &^ (1 << n))
+	x &^= (1 << n)
+	fmt.Println(x)
+	n = 33
+	fmt.Println(x &^ (1 << n))
+	fmt.Println(int32(-5) >> n)
+	huge := uint64(1) << 32
+	fmt.Println(x << huge)
+	n = 1
+	fmt.Println(x &^ (1 << n))
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }

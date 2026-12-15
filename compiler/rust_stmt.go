@@ -282,21 +282,17 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				// bases alive across both probes, including nested reads.
 				var setup strings.Builder
 				key := e.mapTemporary(indexExpr)
-				emitKey := func() { fmt.Fprintf(&setup, "%slet %s: Rc<dyn Any> = %s;\n", ind, key, keyExpr) }
-				// Preserve call order, but defer pure nested reads until after
-				// the key runs, since it can insert into the inner map.
-				deferBase := nativeDeferredIndex(e.pkg, indexExpr.X)
-				if deferBase {
-					emitKey()
+				// Reuse the ordinary lookup's call ordering for both probes.
+				if plan, ok := e.lookups[indexExpr]; ok {
+					mapName, keyExpr = plan.base, plan.key
+					setup.WriteString(plan.setup)
 				}
 				if _, plain := indexExpr.X.(*ast.Ident); !plain {
 					base := e.mapTemporary(indexExpr)
 					fmt.Fprintf(&setup, "%slet %s = &(%s);\n", ind, base, mapName)
 					mapName = base
 				}
-				if !deferBase {
-					emitKey()
-				}
+				fmt.Fprintf(&setup, "%slet %s: Rc<dyn Any> = %s;\n", ind, key, keyExpr)
 				e.fs.AddTree(IRTree(AssignStatement, KindStmt, Leaf(Identifier, setup.String())))
 				keyExpr = key + ".clone()"
 				mapRef := rustMapRead(mapName)
