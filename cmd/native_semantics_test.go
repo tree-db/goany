@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -26,10 +27,17 @@ func nativeSemanticsCommand(t *testing.T, dir, program string, args ...string) [
 	return output
 }
 
+func nativeSemanticsExecutable(path string) string {
+	if runtime.GOOS == "windows" {
+		return path + ".exe"
+	}
+	return path
+}
+
 func nativeSemanticsCLI(t *testing.T, fixture string) (cli, source, out string) {
 	t.Helper()
 	root := t.TempDir()
-	cli = filepath.Join(root, "goany")
+	cli = nativeSemanticsExecutable(filepath.Join(root, "goany"))
 	nativeSemanticsCommand(t, ".", "go", "build", "-o", cli, ".")
 	source = filepath.Join(root, "source")
 	if err := os.Mkdir(source, 0755); err != nil {
@@ -79,16 +87,21 @@ func nativeSemanticsDifferential(t *testing.T, fixture string, checks map[string
 				check(t, string(generated))
 			}
 			dir := filepath.Dir(out)
+			executable := nativeSemanticsExecutable(out)
 			var got []byte
 			switch backend {
 			case "cpp":
-				nativeSemanticsCommand(t, dir, tool, "-std=c++23", "-O3", out+extension, "-o", out)
-				got = nativeSemanticsCommand(t, dir, out)
+				nativeSemanticsCommand(t, dir, tool, "-std=c++23", "-O3", out+extension, "-o", executable)
+				got = nativeSemanticsCommand(t, dir, executable)
 			case "rust":
-				nativeSemanticsCommand(t, dir, tool, "--edition=2021", "-O", out+extension, "-o", out)
-				got = nativeSemanticsCommand(t, dir, out)
+				nativeSemanticsCommand(t, dir, tool, "--edition=2021", "-O", out+extension, "-o", executable)
+				got = nativeSemanticsCommand(t, dir, executable)
 			case "js":
 				got = nativeSemanticsCommand(t, dir, tool, out+extension)
+			}
+			if runtime.GOOS == "windows" {
+				got = bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n"))
+				want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
 			}
 			if !bytes.Equal(got, want) {
 				t.Fatalf("%s stdout differs from Go\n got: %q\nwant: %q", backend, got, want)
@@ -261,6 +274,12 @@ func main() {
 			fmt.Println(int(buf[j]))
 		}
 	}
+	dst := []byte{33}
+	other := append(dst, 0, 255)
+	fmt.Println(len(dst))
+	fmt.Println(len(other))
+	fmt.Println(int(dst[0]))
+	fmt.Println(int(other[2]))
 	ordered := append(destination(), element(0), element(255))
 	tail := []byte{17, 19}
 	ordered = append(ordered, tail...)
@@ -277,7 +296,18 @@ func main() {
 	}
 }
 `
-	nativeSemanticsDifferential(t, fixture, nil, "cpp")
+	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
+		"cpp": func(t *testing.T, generated string) {
+			for _, appendForm := range []string{
+				`other\s*=\s*goany_append_bytes\(`,
+				`dst\s*=\s*goany_append_bytes_in_place\(`,
+			} {
+				if !regexp.MustCompile(appendForm).MatchString(generated) {
+					t.Errorf("C++ byte append missing %q", appendForm)
+				}
+			}
+		},
+	}, "cpp")
 }
 
 func TestNativeJavaScriptFloat32(t *testing.T) {

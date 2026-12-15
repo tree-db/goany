@@ -560,7 +560,11 @@ std::size(items)
 
 Byte slice appends accept typed byte values and untyped integer constants,
 including multiple values in one call. The destination and values are evaluated
-in Go source order. Byte slice and string spreads are supported.
+in Go source order. Byte slice and string spreads are supported. Byte append
+returns a vector value and leaves the original vector's length unchanged.
+Direct assignments back to the same variable can append in place when the
+element expressions contain no calls. C++ vectors store slice values
+independently, so shared Go backing-array writes are outside this mapping.
 
 The backend implements append with template overloads and an ordered byte
 slice path. The single-element and initializer-list overloads grow a vector

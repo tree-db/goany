@@ -65,15 +65,16 @@ type CppEmitter struct {
 	currentCallArgIdentsStack []map[string]int
 	// Self-slice optimization: x = x[low:] → x.erase(x.begin(), x.begin()+low)
 	selfSliceEraseStmt string // non-empty when a self-slice was detected
+	selfAppendByteCall *ast.CallExpr
 	// Reference optimization
-	refOptReadOnly        *ReadOnlyAnalysis
-	refOptCurrentFunc     string
-	refOptCurrentPkg      string
-	currentParamIndex     int
-	currentCalleeName     string
-	currentCalleeKey      string
-	calleeNameStack       []string
-	calleeKeyStack        []string
+	refOptReadOnly    *ReadOnlyAnalysis
+	refOptCurrentFunc string
+	refOptCurrentPkg  string
+	currentParamIndex int
+	currentCalleeName string
+	currentCalleeKey  string
+	calleeNameStack   []string
+	calleeKeyStack    []string
 	// C++-specific
 	forwardDecl      bool
 	funcLitDepth     int
@@ -380,6 +381,7 @@ func (e *CppEmitter) PreVisitProgram(indent int) {
 		"#include <string>\n" +
 		"#include <tuple>\n" +
 		"#include <type_traits>\n" +
+		"#include <utility>\n" +
 		"#include <any>\n" +
 		"#include <cstdint>\n" +
 		"#include <functional>\n"})
@@ -480,17 +482,31 @@ inline std::vector<std::uint8_t> append(const std::vector<std::uint8_t>& vec,
   return result;
 }
 
-// A braced tuple evaluates destination and elements in Go source order.
-template <typename Dest, std::size_t N>
-std::vector<std::uint8_t>& goany_append_bytes(
-    const std::tuple<std::tuple<Dest>, std::array<std::uint8_t, N>>& args) {
-  auto& vec = std::get<0>(std::get<0>(args));
-  auto& elements = std::get<1>(args);
+template <std::size_t N>
+void goany_append_byte_items(std::vector<std::uint8_t>& vec,
+                            const std::array<std::uint8_t, N>& elements) {
   if constexpr (N == 1) {
     vec.push_back(elements.front());
   } else {
     vec.insert(vec.end(), elements.begin(), elements.end());
   }
+}
+
+// A braced tuple evaluates destination and elements in Go source order.
+template <typename Dest, std::size_t N>
+std::vector<std::uint8_t> goany_append_bytes(
+    const std::tuple<std::tuple<Dest>, std::array<std::uint8_t, N>>& args) {
+  auto result = std::forward<Dest>(std::get<0>(std::get<0>(args)));
+  goany_append_byte_items(result, std::get<1>(args));
+  return result;
+}
+
+// Only emitted when a direct assignment immediately replaces the same vector.
+template <std::size_t N>
+std::vector<std::uint8_t>& goany_append_bytes_in_place(
+    const std::tuple<std::tuple<std::vector<std::uint8_t>&>, std::array<std::uint8_t, N>>& args) {
+  auto& vec = std::get<0>(std::get<0>(args));
+  goany_append_byte_items(vec, std::get<1>(args));
   return vec;
 }
 
@@ -1005,7 +1021,7 @@ func (e *CppEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 						Leaf(RightParen, ")"),
 					))
 				} else {
-					e.fs.AddLeaf(cppType + "()", KindExpr, nil)
+					e.fs.AddLeaf(cppType+"()", KindExpr, nil)
 				}
 				return
 			}
@@ -1143,7 +1159,11 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 	if len(args) != len(node.Args) {
 		unsupportedNativeOperator(e.pkg, node.Lparen, "C++ byte append could not lower its arguments")
 	}
-	children := []IRNode{Leaf(Identifier, "goany_append_bytes(std::tuple{std::forward_as_tuple("),
+	helper := "goany_append_bytes"
+	if e.selfAppendByteCall == node {
+		helper = "goany_append_bytes_in_place"
+	}
+	children := []IRNode{Leaf(Identifier, helper+"(std::tuple{std::forward_as_tuple("),
 		args[0], Leaf(Identifier, "), ")}
 	if node.Ellipsis.IsValid() {
 		children = append(children, Leaf(Identifier, "std::forward_as_tuple("), args[1], Leaf(RightParen, ")"))
@@ -1915,7 +1935,7 @@ func (e *CppEmitter) PostVisitFuncLitTypeResults(node *ast.FieldList, indent int
 		}
 	}
 	if len(parts) > 1 {
-		e.fs.AddLeaf("std::tuple<" + strings.Join(parts, ", ") + ">", KindExpr, nil)
+		e.fs.AddLeaf("std::tuple<"+strings.Join(parts, ", ")+">", KindExpr, nil)
 	} else if len(parts) == 1 {
 		e.fs.AddLeaf(parts[0], KindExpr, nil)
 	} else {
@@ -1990,7 +2010,7 @@ func (e *CppEmitter) PostVisitFuncDeclSignatureTypeResults(node *ast.FuncDecl, i
 			}
 		}
 		if len(parts) > 1 {
-			e.fs.AddLeaf("std::tuple<" + strings.Join(parts, ", ") + ">", KindExpr, nil)
+			e.fs.AddLeaf("std::tuple<"+strings.Join(parts, ", ")+">", KindExpr, nil)
 		} else if len(parts) == 1 {
 			e.fs.AddLeaf(parts[0], KindExpr, nil)
 		} else {
@@ -2276,8 +2296,48 @@ func (e *CppEmitter) PostVisitExprStmt(node *ast.ExprStmt, indent int) {
 // Assignment Statements
 // ============================================================
 
+// An append assigned straight back to the same variable can grow its vector
+// in place. Calls in element expressions can change the destination binding,
+// so preserve the ordinary value-returning path for those expressions.
+func (e *CppEmitter) directSelfAppend(node *ast.AssignStmt) *ast.CallExpr {
+	if node.Tok != token.ASSIGN || len(node.Lhs) != 1 || len(node.Rhs) != 1 ||
+		e.pkg == nil || e.pkg.TypesInfo == nil {
+		return nil
+	}
+	lhs, ok := ast.Unparen(node.Lhs[0]).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	call, ok := ast.Unparen(node.Rhs[0]).(*ast.CallExpr)
+	if !ok || len(call.Args) < 2 || call.Ellipsis.IsValid() {
+		return nil
+	}
+	dst, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+	if !ok || dst.Name != lhs.Name {
+		return nil
+	}
+	obj := e.pkg.TypesInfo.ObjectOf(lhs)
+	if obj == nil || obj != e.pkg.TypesInfo.ObjectOf(dst) {
+		return nil
+	}
+	for _, arg := range call.Args[1:] {
+		hasCall := false
+		ast.Inspect(arg, func(expr ast.Node) bool {
+			if _, ok := expr.(*ast.CallExpr); ok {
+				hasCall = true
+			}
+			return !hasCall
+		})
+		if hasCall {
+			return nil
+		}
+	}
+	return call
+}
+
 func (e *CppEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	e.indent = indent
+	e.selfAppendByteCall = e.directSelfAppend(node)
 	e.mapAssignVar = ""
 	e.mapAssignKey = ""
 	// Capture LHS variable names for move optimization
@@ -2347,6 +2407,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	// Check for self-slice optimization: x = x[low:] → x.erase(...)
 	eraseStmt := e.selfSliceEraseStmt
 	e.selfSliceEraseStmt = ""
+	e.selfAppendByteCall = nil
 	e.currentAssignLhsNames = nil
 
 	tokens := e.fs.CollectForest(string(PreVisitAssignStmt))
@@ -3401,6 +3462,7 @@ func (e *CppEmitter) PostVisitForStmt(node *ast.ForStmt, indent int) {
 		Leaf(NewLine, "\n"),
 	))
 }
+
 // ============================================================
 // Range Statements
 // ============================================================
@@ -4408,7 +4470,6 @@ func (e *CppEmitter) emitHashSpec(spec pendingHashSpec) {
 	)
 	e.fs.AddTree(IRTree(TypeKeyword, TagExpr, hashChildren...))
 }
-
 
 // ============================================================
 // Constants

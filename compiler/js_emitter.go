@@ -30,12 +30,12 @@ type JSEmitter struct {
 	RuntimePackages map[string]string
 	file            *os.File
 	Emitter
-	pkg            *packages.Package
-	currentPackage string
-	inNamespace    bool
-	indent         int
-	numFuncResults int
-	rangeVarCounter  int
+	pkg             *packages.Package
+	currentPackage  string
+	inNamespace     bool
+	indent          int
+	numFuncResults  int
+	rangeVarCounter int
 	// Minimal state for map assignment detection
 	lastIndexXCode   string
 	lastIndexKeyCode string
@@ -2591,7 +2591,6 @@ func (e *JSEmitter) PostVisitIfStmt(node *ast.IfStmt, indent int) {
 	}
 	e.fs.AddTree(IRTree(IfStatement, KindStmt, children...))
 }
-
 
 // ============================================================
 // For Statements
