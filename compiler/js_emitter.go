@@ -856,6 +856,10 @@ func jsBitwiseExpr(left, right, op string, kind types.BasicKind) string {
 		return jsNormalizeInteger(left+" & ~("+right+")", kind)
 	}
 	goShift := op == "<<" || op == ">>"
+	// Overflow in prior arithmetic must be truncated before shifting.
+	if op == ">>" && jsFixedWidthInteger(kind) {
+		left = jsNormalizeInteger(left, kind)
+	}
 	if op == ">>" && (kind == types.Uint8 || kind == types.Uint16 || kind == types.Uint32) {
 		op = ">>>"
 	}
@@ -1057,7 +1061,7 @@ func (e *JSEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 	}
 
 	// Check if this is a type conversion (e.g., int(x), ConstExpr(42))
-	// Float32 conversions round to single precision. Other basic conversions retain the value.
+	// Float32 conversions round to single precision. Narrow integers wrap to the declared width.
 	if ident, ok := node.Fun.(*ast.Ident); ok && e.pkg != nil && e.pkg.TypesInfo != nil {
 		if obj := e.pkg.TypesInfo.ObjectOf(ident); obj != nil {
 			if _, isTypeName := obj.(*types.TypeName); isTypeName {
@@ -1069,6 +1073,13 @@ func (e *JSEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 						} else {
 							e.fs.AddTree(jsRoundFloat32(collectToNode(tokens[1:])))
 						}
+						return
+					}
+					if kind := jsBasicKind(obj.Type()); jsFixedWidthInteger(kind) && len(tokens) > 1 {
+						if exact, ok := exactInteger(e.pkg, node); ok {
+							argsStr = exact
+						}
+						e.fs.AddLeaf(jsNormalizeInteger(argsStr, kind), KindExpr, nil)
 						return
 					}
 					// Basic type conversion: int(x) or ConstExpr(42) → just x or 42
@@ -2264,6 +2275,19 @@ func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind, 
 			assignment = target + " = " + value(target, "("+rhs+")")
 		}
 	case *ast.IndexExpr:
+		indexed := ast.Unparen(node.Lhs[0]).(*ast.IndexExpr)
+		if nativeStableTarget(indexed.X) {
+			// Evaluate an index call once before the RHS, but read a
+			// replaceable variable or field from its current binding.
+			base, index := lhs.Children[0].Serialize(), lhs.Children[2].Serialize()
+			target := base + "[$index]"
+			if nativeStableTarget(indexed.Index) {
+				assignment = "(($rhs) => { const $index = " + index + "; " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
+			} else {
+				assignment = "(($index, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + index + ", " + rhs + ")"
+			}
+			break
+		}
 		target := "$base[$index]"
 		assignment = "(($base, $index, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" +
 			lhs.Children[0].Serialize() + ", " + lhs.Children[2].Serialize() + ", " + rhs + ")"

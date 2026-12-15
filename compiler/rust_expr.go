@@ -1103,6 +1103,10 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 		if valType != "Rc<dyn Any>" {
 			castExpr = fmt.Sprintf(".downcast_ref::<%s>().unwrap().clone()", valType)
 		}
+		if valType == "hmap::HashMap" {
+			zero := rustEmptyMap(mapGoType.Underlying().(*types.Map).Elem())
+			castExpr = ".downcast_ref::<hmap::HashMap>().cloned().unwrap_or_else(|| " + zero + ")"
+		}
 		mapRef := e.rustMapArgument(xCode)
 		token := IRTree(IndexExpression, KindExpr,
 			Leaf(Identifier, "hmap::hashMapGet"),

@@ -1177,6 +1177,22 @@ func (e *CppEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 // Selector Expressions (a.b)
 // ============================================================
 
+// Follow selectors and conversions that preserve the byte backing array.
+// Copying an indexed field before later callbacks loses their mutations.
+func (e *CppEmitter) indexedByteDestination(expr ast.Expr) bool {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.IndexExpr, *ast.SliceExpr, *ast.StarExpr:
+		return true
+	case *ast.SelectorExpr:
+		return e.indexedByteDestination(x.X)
+	case *ast.CallExpr:
+		if len(x.Args) == 1 && e.pkg.TypesInfo.Types[x.Fun].IsType() {
+			return e.indexedByteDestination(x.Args[0])
+		}
+	}
+	return false
+}
+
 func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 	fun, ok := ast.Unparen(node.Fun).(*ast.Ident)
 	if !ok || len(node.Args) == 0 || e.pkg == nil || e.pkg.TypesInfo == nil {
@@ -1220,7 +1236,7 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 	helper := "goany_append_bytes"
 	if nativeStableTarget(node.Args[0]) {
 		capture, closeCapture = "std::forward_as_tuple(", "), "
-	} else if _, indexed := ast.Unparen(node.Args[0]).(*ast.IndexExpr); indexed {
+	} else if e.indexedByteDestination(node.Args[0]) {
 		// A callback may mutate the backing bytes or invalidate a reference
 		// into the outer vector. Neither an early copy nor a borrow is safe.
 		for _, arg := range node.Args[1:] {
