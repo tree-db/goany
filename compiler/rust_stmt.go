@@ -1531,12 +1531,18 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 		if !ok || rhsLit.Kind != token.INT {
 			return IRNode{}
 		}
+		// Rust step_by(0) panics before the body can break. Normalize
+		// the Go literal first so octal and hexadecimal steps work too.
+		step, ok := exactInteger(e.pkg, rhsLit)
+		if !ok || step == "0" {
+			return IRNode{}
+		}
 		if assignPost.Tok == token.ADD_ASSIGN {
 			isIncrement = true
-			stepVal = rhsLit.Value
+			stepVal = step
 		} else if assignPost.Tok == token.SUB_ASSIGN {
 			isDecrement = true
-			stepVal = rhsLit.Value
+			stepVal = step
 		} else {
 			return IRNode{}
 		}
@@ -1751,6 +1757,8 @@ func (e *RustEmitter) checkMapRange(node *ast.RangeStmt) bool {
 					}
 				}
 			}
+		case *ast.IncDecStmt:
+			checkIndexed(stmt.X)
 		case *ast.AssignStmt:
 			for _, lhs := range stmt.Lhs {
 				checkWrite(lhs)

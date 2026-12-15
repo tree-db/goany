@@ -1013,17 +1013,22 @@ The loop skips removed keys when it calls clear, delete or a closure
 that can remove entries. Replacing the ranged map or its owner is
 unsupported, including through direct and transitive local closures.
 An indexed source such as `m[i]` produces a copy. Keep the containing
-collection read-only during that loop. The emitter rejects direct writes
-and some calls that may mutate the collection. It can miss writes through
+collection read-only during that loop. The emitter checks assignments,
+increments, decrements and some calls that may mutate the collection. It can miss writes through
 builtins, including an `append` that reuses the backing array of `s[:0]`
 while iterating over `s[0]`. The functional runtime does not preserve shared map identity
 through aliases. The analysis cannot see through arbitrary callbacks or
 indirect aliases.
 
-The emitter only substitutes parameterless local closure bodies at direct
-calls. Repeated substitutions over 4 KiB keep a shared binding when no
-variables are captured. For captured variables the emitter keeps each
-borrow local to its call. It rejects repeated substitutions above 1 MiB
-per captured closure, including nested expansions. Taking the closure as
-a value also keeps the binding. Reassigning that
-binding is unsupported because distinct Rust closures have distinct types.
+A parameterless local closure can be expanded at direct calls when
+every call sees the original captured bindings. Taking the closure as
+a value or shadowing a capture at a call site keeps the original Rust
+closure binding. A mutable borrow can then span multiple calls, so
+intervening reads of the captured variable may fail Rust borrow checking.
+Reassigning a closure is unsupported because Rust closure types differ.
+
+For closures eligible for expansion, the emitter shares a binding if
+repeated substitutions exceed 4 KiB and capture no variables. With
+captured variables, expansion keeps each borrow local to its call.
+The emitter rejects repeated expansions above 1 MiB per captured
+closure, including nested expansions.
