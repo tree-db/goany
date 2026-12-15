@@ -224,6 +224,14 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	// Pattern: the LHS is a slice index, but the slice comes from a map access chain
 	if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 		if outerIdx, ok := node.Lhs[0].(*ast.IndexExpr); ok {
+			if len(tokens) >= 2 {
+				for _, part := range collectMapIndexChain(outerIdx) {
+					if e.isMapTypeExpr(part.X) {
+						rhsStr = e.Opt.mapOperand(tokens[1])
+						break
+					}
+				}
+			}
 			code := e.emitMapSliceAssign(outerIdx, node.Rhs[0], rhsStr, ind)
 			if code != "" {
 				mapSliceNode := IRTree(AssignStatement, KindStmt, Leaf(Identifier, code))
@@ -2260,6 +2268,11 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 			return false
 		}
 		for capture := range captures {
+			// A previously expanded closure may refer to additional names.
+			// Keep this closure at its declaration site in that case.
+			if _, inlined := e.localClosureBodies[capture]; inlined {
+				return false
+			}
 			_, bound := scope.LookupParent(capture.Name(), use.Pos())
 			if bound != capture {
 				return false

@@ -759,6 +759,16 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			return
 		}
 	}
+	// Wrap each addition and subtraction before a surrounding operation
+	// (especially division) can consume its unwrapped value.
+	if kind := jsBasicKind(e.getExprGoType(node)); (node.Op == token.ADD || node.Op == token.SUB) && jsFixedWidthInteger(kind) {
+		if v, ok := exactInteger(e.pkg, node); ok {
+			e.fs.AddLeaf("("+v+")", KindExpr, nil)
+		} else {
+			e.fs.AddLeaf(jsNormalizeInteger(left+" "+op+" "+right, kind), KindExpr, nil)
+		}
+		return
+	}
 	// A Number product can round away low bits before a mask is
 	// applied. imul computes the low 32 bits directly.
 	if kind := jsBasicKind(e.getExprGoType(node)); node.Op == token.MUL && jsFixedWidthInteger(kind) {
@@ -851,6 +861,9 @@ func (e *JSEmitter) safeIntegerConstant(expr ast.Expr) (string, bool) {
 		return "", false
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
+	if n < 0 {
+		v = "(" + v + ")"
+	}
 	return v, err == nil && n >= -(1<<53)+1 && n <= (1<<53)-1
 }
 

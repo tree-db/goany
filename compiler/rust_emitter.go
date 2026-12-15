@@ -1380,24 +1380,9 @@ func (e *RustEmitter) PostVisitFuncDeclSignatureTypeParamsList(node *ast.Field, 
 			TypeStr:       typeStr,
 			IsRefEligible: isRefOptEligibleType(goType),
 		}
-		isRefOpt := false
-		isMutRefOpt := false
-		if e.Opt.OptimizeRefs && e.Opt.refOptReadOnly != nil {
-			if readOnlyFlags, ok := e.Opt.refOptReadOnly.ReadOnly[e.Opt.refOptCurrentFunc]; ok {
-				if paramIdx >= 0 && paramIdx < len(readOnlyFlags) && readOnlyFlags[paramIdx] {
-					isRefOpt = true
-				}
-			}
-			if !isRefOpt {
-				if mutRefFlags, ok := e.Opt.refOptReadOnly.MutRef[e.Opt.refOptCurrentFunc]; ok {
-					if paramIdx >= 0 && paramIdx < len(mutRefFlags) && mutRefFlags[paramIdx] {
-						isMutRefOpt = true
-					}
-				}
-			}
-		}
-		optMeta.IsReadOnly = isRefOpt
-		optMeta.IsMutRef = isMutRefOpt
+		flags := e.Opt.referenceParam(optMeta.FuncKey, paramIdx)
+		optMeta.IsReadOnly = flags.IsReadOnly
+		optMeta.IsMutRef = flags.IsMutRef
 		// Map reads are borrowed even without the optional reference pass.
 		// Otherwise a value-producing range copies the entire table per key.
 		if paramIdx == 0 && !e.Opt.OptimizeRefs {

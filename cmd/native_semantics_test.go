@@ -598,6 +598,23 @@ func main() {
 	}}, "rust", "rust-refs")
 }
 
+func TestNativeRustTransitiveCapture(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+	x := 7
+	f := func() int { return x }
+	g := func() int { return f() }
+	if x > 1 {
+		x := 2
+		fmt.Println(x)
+		fmt.Println(g())
+	}
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
 func TestNativeRustCommaOKTemporary(t *testing.T) {
 	const fixture = `package main
 import "fmt"
@@ -768,6 +785,11 @@ func main() {
     fmt.Println(m["k"][0])
 	var max uint32 = 4294967295
 	fmt.Println(float32(max+1) == 0)
+	fmt.Println(float32((max+1)/2) == 0)
+	fmt.Println(max &^ ((max+1)/2))
+	fmt.Println(-^int64(1))
+	var zero uint32
+	fmt.Println(float32((zero-1)/2) > 0)
 	var signed int8 = 127
 	fmt.Println(float32(signed+1) == -128)
 	fmt.Println(max*max &^ 2)
@@ -980,4 +1002,22 @@ func TestNativeRustRejectsCompoundMapWrite(t *testing.T) {
 	if err == nil || !regexp.MustCompile(`main\.go:2:[0-9]+: Rust compound map assignments are unsupported`).Match(got) {
 		t.Fatalf("expected positioned diagnostic, got %v\n%s", err, got)
 	}
+}
+
+func TestNativeRustMapCallReferences(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func key(a []int) int { return a[0] }
+func value(a []int) int { return a[1] }
+func main() {
+	a := []int{2, 42}
+	m := make(map[int]int)
+	m[key(a)] = value(a)
+	fmt.Println(m[key(a)])
+	v, ok := m[key(a)]
+	fmt.Println(v)
+	fmt.Println(ok)
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }
