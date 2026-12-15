@@ -32,6 +32,8 @@ func TestLibrary(t *testing.T) {
 		t.Fatalf("CLI: %v %s", err, out)
 	}
 	write("go.mod", "module example.org/lib\n\ngo 1.24\n")
+	// A Go package with assembler declarations needs a non-Go source file.
+	write("external.s", "// external implementation supplied by the client\n")
 	src := `package selected
  const high uint32=0x80000000
  type Value struct { Length uint32 }
