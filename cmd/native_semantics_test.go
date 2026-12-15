@@ -352,6 +352,7 @@ func TestNativeJavaScriptRejectsWideBitClear(t *testing.T) {
 	}{
 		{"expression", "return x &^ y", "JavaScript &^ requires a fixed-width integer of 32 bits or fewer"},
 		{"unsafe constant", "return ^uint64(0) - ^uint64(1)", "JavaScript ^ requires a fixed-width integer of 32 bits or fewer"},
+		{"machine-width", "return uint64(^int(x))", "JavaScript ^ requires a fixed-width integer of 32 bits or fewer"},
 		{"complement", "return ^x", "JavaScript ^ requires a fixed-width integer of 32 bits or fewer"},
 		{"assignment", "x &^= y; return x", "JavaScript &^= requires a fixed-width integer of 32 bits or fewer"},
 	} {
@@ -792,6 +793,9 @@ func main() {
 	fmt.Println(float32((max+1)/2) == 0)
 	fmt.Println(max &^ ((max+1)/2))
 	fmt.Println(-^int64(1))
+	const wide = ^(1 << 40)
+	fmt.Println(wide)
+	fmt.Println(^int(4294967296))
 	var zero uint32
 	fmt.Println(float32((zero-1)/2) > 0)
 	var signed int8 = 127
