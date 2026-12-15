@@ -351,6 +351,7 @@ func TestNativeJavaScriptRejectsWideBitClear(t *testing.T) {
 		name, body, diagnostic string
 	}{
 		{"expression", "return x &^ y", "JavaScript &^ requires a fixed-width integer of 32 bits or fewer"},
+		{"unsafe constant", "return ^uint64(0) - ^uint64(1)", "JavaScript ^ requires a fixed-width integer of 32 bits or fewer"},
 		{"complement", "return ^x", "JavaScript ^ requires a fixed-width integer of 32 bits or fewer"},
 		{"assignment", "x &^= y; return x", "JavaScript &^= requires a fixed-width integer of 32 bits or fewer"},
 	} {
@@ -516,6 +517,8 @@ func main() {
 	fmt.Println(accumulate32([]float32{16777216, 1, -16777216}, []float32{1, 1, 1}))
 	fmt.Println(accumulate64([]float64{16777216, 1, -16777216}, []float64{1, 1, 1}))
 	fmt.Println(accumulate32([]float32{}, []float32{}))
+	// 4097 squared rounds down by one before cancellation.
+	fmt.Println(accumulate32([]float32{-16785408, 4097}, []float32{1, 4097}))
 
 	const negative float32 = -2
 	fmt.Println(int(-negative))
@@ -542,7 +545,7 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
 		"js": func(t *testing.T, generated string) {
 			// Prettier removes redundant parentheses around the product.
-			if !regexp.MustCompile(`\$goanyMath\.fround\(sum \+ \(?\$goanyMath\.fround\(`).MatchString(generated) {
+			if !regexp.MustCompile(`\$goanyMath\.fround\(sum \+ \(?\$goanyMath\.fround\(values\[i\] \* weights\[i\]\)\)?\)`).MatchString(generated) {
 				t.Fatal("float32 accumulation omits rounding of the multiplication or the sum")
 			}
 			if !regexp.MustCompile(`sum \+= values\[.*\] \* weights\[`).MatchString(generated) {
@@ -763,7 +766,10 @@ func main() {
     m["k"]=[]uint32{3}
     m["k"][0]*=2
     fmt.Println(m["k"][0])
-    var max uint32 = 4294967295
+	var max uint32 = 4294967295
+	fmt.Println(float32(max+1) == 0)
+	var signed int8 = 127
+	fmt.Println(float32(signed+1) == -128)
 	fmt.Println(max*max &^ 2)
 	var y uint32 = 1
 	y &^= max*max
@@ -877,6 +883,20 @@ func TestNativeJSWideConstant(t *testing.T) {
 import "fmt"
 
 func main() {
+	a := uint32(3)
+	b := uint32(4)
+	for i := uint32(11); i <= 13; i++ {
+		switch i {
+		case a*b, a<<b:
+			fmt.Println(i)
+		default:
+			fmt.Println(0)
+		}
+	}
+	switch uint32(48) {
+	case a<<b:
+		fmt.Println(48)
+	}
 	v := 256
 	w := uint8(v)
 	fmt.Println(int(w >> 1))
@@ -950,4 +970,14 @@ func main() {
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
+func TestNativeRustRejectsCompoundMapWrite(t *testing.T) {
+	fixture := "package main\nfunc main() { m := make(map[string]uint32); m[\"k\"] = 5; m[\"k\"] += 2 }\n"
+	cli, source, out := nativeSemanticsCLI(t, fixture)
+	cmd := exec.Command(cli, "--source="+source, "--output="+out, "--backend=rust")
+	got, err := cmd.CombinedOutput()
+	if err == nil || !regexp.MustCompile(`main\.go:2:[0-9]+: Rust compound map assignments are unsupported`).Match(got) {
+		t.Fatalf("expected positioned diagnostic, got %v\n%s", err, got)
+	}
 }

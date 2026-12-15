@@ -188,6 +188,12 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		}
 	}
 
+	// Map updates use a functional setter. Passing just the RHS for
+	// m[k] += x would silently discard the previous entry.
+	if node.Tok != token.ASSIGN && node.Tok != token.DEFINE && len(node.Lhs) == 1 && nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
+		unsupportedNativeOperator(e.pkg, node.TokPos, "Rust compound map assignments are unsupported")
+	}
+
 	if node.Tok == token.AND_NOT_ASSIGN {
 		e.emitBitClearAssign(node, tokens[0], tokens[1], ind)
 		return

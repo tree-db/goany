@@ -690,6 +690,10 @@ slice when the index and right-hand side are pure. Direct map element
 updates, callbacks in those slice updates and wider runtime operands are reported at the Go
 operator position.
 
+Wide bit clears and 64-bit complements are accepted only as constants
+within the safe integer range of JavaScript Number. This check also applies
+to intermediate results, even if a later operation would reduce their size.
+
 ### Float32 arithmetic
 
 JavaScript `Number` is double precision. The backend uses `Math.fround`
