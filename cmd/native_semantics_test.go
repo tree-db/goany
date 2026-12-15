@@ -317,6 +317,25 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust")
 }
 
+func TestNativeCppShiftedMasks(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+	var x uint64 = 1
+	n := 40
+	fmt.Println(1<<n &^ x)
+	x = 1<<n | 3
+	x &^= 1<<n
+	fmt.Println(x)
+	n = 64
+	fmt.Println(x &^ (1 << n))
+	var neg int64 = -1
+	fmt.Println(neg >> n)
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp")
+}
+
 func TestNativeJavaScriptRejectsWideBitClear(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, diagnostic string
@@ -462,6 +481,15 @@ func index32() int {
 }
 
 func main() {
+	var neg float32 = -16777217
+	fmt.Println(int(neg))
+	var y0 float32 = 16777216
+	y0 += -16777217
+	fmt.Println(int(y0))
+	Math := float32(1)
+	Math += 2
+	fmt.Println(int(Math))
+	fmt.Println(int(Math * Math))
 	var shifted float32 = 1 << 40
 	fmt.Println(int(shifted))
 	shifted += 1 << 40
@@ -494,7 +522,7 @@ func main() {
 `
 	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
 		"js": func(t *testing.T, generated string) {
-			if !regexp.MustCompile(`Math\.fround\(sum \+ Math\.fround\(`).MatchString(generated) {
+			if !regexp.MustCompile(`\$goanyMath\.fround\(sum \+ \$goanyMath\.fround\(`).MatchString(generated) {
 				t.Fatal("float32 accumulation omits rounding of the multiplication or the sum")
 			}
 			if !regexp.MustCompile(`sum \+= values\[.*\] \* weights\[`).MatchString(generated) {
@@ -566,10 +594,20 @@ func main() {
 	slices["first"] = []int{1}
 	slices[key("first")][0] = change()
 	fmt.Println(slices["first"][0])
+	masks := make(map[string]map[string]uint32)
+	masks["a"] = make(map[string]uint32)
+	mask := func() uint32 { return 1 }
+	masks["a"]["b"] = mask()
+	bits, present := masks["a"]["b"]
+	fmt.Println(bits)
+	fmt.Println(present)
 	nums := make(map[int]map[int]int)
 	nums[1] = make(map[int]int)
 	nums[1][2] = 3
 	fmt.Println(nums[1][2])
+	fmt.Println(nums[7][9])
+	fmt.Println(nums[1][9])
+	fmt.Println(deep["missing"]["k"]["z"])
 	missing, exists := deep[key("absent")][key("inner")][key("end")]
 	fmt.Println(missing)
 	fmt.Println(exists)

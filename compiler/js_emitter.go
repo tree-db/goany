@@ -385,6 +385,7 @@ func (e *JSEmitter) PreVisitProgram(indent int) {
 "use strict";
 
 // Runtime helpers
+const $goanyMath = globalThis.Math;
 function len(arr) {
   if (typeof arr === 'string') return arr.length;
   if (Array.isArray(arr)) return arr.length;
@@ -786,7 +787,7 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			if basic, ok := leftType.Underlying().(*types.Basic); ok {
 				if basic.Info()&types.IsInteger != 0 {
 					e.fs.AddTree(IRTree(BinaryExpression, KindExpr,
-						Leaf(Identifier, "Math.trunc"),
+						Leaf(Identifier, "$goanyMath.trunc"),
 						Leaf(LeftParen, "("),
 						Leaf(Identifier, left),
 						Leaf(WhiteSpace, " "),
@@ -813,7 +814,7 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 
 func jsRoundFloat32(value IRNode) IRNode {
 	return IRTree(CallExpression, KindExpr,
-		Leaf(Identifier, "Math.fround"), Leaf(LeftParen, "("), value, Leaf(RightParen, ")"))
+		Leaf(Identifier, "$goanyMath.fround"), Leaf(LeftParen, "("), value, Leaf(RightParen, ")"))
 }
 
 func jsBasicKind(t types.Type) types.BasicKind {
@@ -1236,6 +1237,10 @@ func (e *JSEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 
 func (e *JSEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitUnaryExpr))
+	if value, ok := e.jsFloat32Constant(node); ok {
+		e.fs.AddLeaf(value, TagLiteral, nil)
+		return
+	}
 	xNode := collectToNode(tokens)
 	op := node.Op.String()
 	if node.Op == token.XOR {
@@ -1908,7 +1913,7 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		if jsBasicKind(e.getExprGoType(node.Lhs[0])) == types.Float32 {
 			op := strings.TrimSuffix(tokStr, "=")
 			e.emitJSCompoundAssign(node, tokens[0], ind, rhsStr, func(value, rhsStr string) string {
-				return "Math.fround(" + value + " " + op + " " + rhsStr + ")"
+				return "$goanyMath.fround(" + value + " " + op + " " + rhsStr + ")"
 			})
 			return
 		}
