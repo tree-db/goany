@@ -581,6 +581,12 @@ func key(s string) string {
 }
 
 func main() {
+	const v = 7
+	x:=7
+	f:=func() int{return x}
+	if x>1 { x:=2; fmt.Println(x);fmt.Println(f()) }
+	literal := map[string]uint32{"a": v}
+	fmt.Println(literal["a"])
 	deep := make(map[string]map[string]map[string]int)
 	deep["a"] = make(map[string]map[string]int)
 	deep["a"]["b"] = make(map[string]int)
@@ -601,13 +607,13 @@ func main() {
 	masks := make(map[string]map[string]uint32)
 	masks["a"] = make(map[string]uint32)
 	mask := func() uint32 { return 1 }
-	masks["a"]["literal"] = 7
+	masks["a"]["literal"] = v
 	fmt.Println(masks["a"]["literal"])
 	num, foundNum := masks["a"]["literal"]
 	fmt.Println(num)
 	fmt.Println(foundNum)
 	simple := make(map[string]uint32)
-	simple["literal"] = 7
+	simple["literal"] = v
 	fmt.Println(simple["literal"])
 	masks["a"]["b"] = mask()
 	bits, present := masks["a"]["b"]

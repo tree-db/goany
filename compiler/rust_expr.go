@@ -1094,7 +1094,7 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 			// hashMapGet returns a nested Rc<dyn Any> sentinel on a miss.
 			// A present but incorrectly boxed value must fail the downcast.
 			prefix = "(match "
-			castExpr = fmt.Sprintf(` { v if v.is::<Rc<dyn Any>>() => %s, v => v.downcast_ref::<%s>().expect("map value type mismatch").clone() })`, zero, valType)
+			castExpr = fmt.Sprintf(` { %[1]s if %[1]s.is::<Rc<dyn Any>>() => %[2]s, %[1]s => %[1]s.downcast_ref::<%[3]s>().expect("map value type mismatch").clone() })`, e.mapTemporary(node), zero, valType)
 		}
 		mapRef := e.rustMapArgument(xCode)
 		token := IRTree(IndexExpression, KindExpr,
@@ -1720,7 +1720,7 @@ func (e *RustEmitter) PostVisitCompositeLit(node *ast.CompositeLit, indent int) 
 			keyCast := getRustKeyCast(mapUnderlying.Key())
 			keyIsStr := isRustStringKey(mapUnderlying.Key())
 
-			for _, elt := range elts {
+			for i, elt := range elts {
 				parts := strings.SplitN(elt, ": ", 2)
 				if len(parts) == 2 {
 					keyStr := parts[0]
@@ -1731,7 +1731,7 @@ func (e *RustEmitter) PostVisitCompositeLit(node *ast.CompositeLit, indent int) 
 					} else {
 						keyExpr = "Rc::new(" + keyStr + keyCast + ")"
 					}
-					valExpr := e.typedMapValue(mapUnderlying.Elem(), valStr)
+					valExpr := e.typedMapValue(mapUnderlying.Elem(), node.Elts[i].(*ast.KeyValueExpr).Value, valStr)
 					if !isCopyType(mapUnderlying.Elem()) {
 						valExpr = valStr + ".clone()"
 					}

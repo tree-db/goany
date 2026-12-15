@@ -3,11 +3,13 @@ package compiler
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/types"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	goanyrt "goany/runtime"
@@ -337,13 +339,27 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhs ast.Expr, 
 
 // An unsuffixed literal in Rc<dyn Any> would default to i32 or f64.
 // Give the expression its checked element type before erasing it.
-func (e *RustEmitter) typedMapValue(elem types.Type, code string) string {
+func (e *RustEmitter) typedMapValue(elem types.Type, expr ast.Expr, code string) string {
 	if b, ok := elem.Underlying().(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsFloat) != 0 {
 		name := getRustValueTypeCast(b)
 		if b.Kind() == types.Uint {
 			name = "u32"
 		}
-		return "{ let value: " + name + " = " + code + "; value }"
+		// Untyped Go constants can have a different default type in their
+		// Rust declarations. Materialize the checked value at the use site.
+		if v := e.pkg.TypesInfo.Types[expr].Value; v != nil {
+			if b.Info()&types.IsInteger != 0 {
+				return constant.ToInt(v).ExactString() + name
+			}
+			if b.Kind() == types.Float32 {
+				f, _ := constant.Float32Val(v)
+				return strconv.FormatFloat(float64(f), 'g', -1, 32) + name
+			}
+			f, _ := constant.Float64Val(v)
+			return strconv.FormatFloat(f, 'g', -1, 64) + name
+		}
+		tmp := e.mapTemporary(expr)
+		return "{ let " + tmp + ": " + name + " = " + code + "; " + tmp + " }"
 	}
 	return code
 }
@@ -362,7 +378,7 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 	if !ok {
 		unsupportedNativeOperator(e.pkg, outerIdxExpr.Pos(), "Rust map assignment requires a map target")
 	}
-	rhsStr = e.typedMapValue(mapUnderlying.Elem(), rhsStr)
+	rhsStr = e.typedMapValue(mapUnderlying.Elem(), node.Rhs[0], rhsStr)
 	keyCast := getRustKeyCast(mapUnderlying.Key())
 	keyIsStr := isRustStringKey(mapUnderlying.Key())
 	var keyExpr string
