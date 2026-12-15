@@ -192,6 +192,20 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust", "js")
 }
 
+func TestNativeWideBitClear(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+
+func main() {
+	var x uint64 = 0xf000000080000001
+	fmt.Println(x &^ 0x80000000)
+	x &^= 0x80000000
+	fmt.Println(x)
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust")
+}
+
 func TestNativeJavaScriptRejectsWideBitClear(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, diagnostic string

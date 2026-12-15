@@ -379,6 +379,7 @@ func (e *CppEmitter) PreVisitProgram(indent int) {
 		"#include <array>\n" +
 		"#include <string>\n" +
 		"#include <tuple>\n" +
+		"#include <type_traits>\n" +
 		"#include <any>\n" +
 		"#include <cstdint>\n" +
 		"#include <functional>\n"})
@@ -726,6 +727,19 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	op := node.Op.String()
 	if node.Op == token.AND_NOT {
 		op = "&"
+		// Go types an untyped mask to match the other operand before taking
+		// its complement. A C++ literal could otherwise complement at a
+		// narrower width, losing the upper bits of a uint64 result.
+		if t := e.getExprGoType(node); t != nil {
+			if basic, ok := t.Underlying().(*types.Basic); ok {
+				switch basic.Kind() {
+				case types.Int, types.Int8, types.Int16, types.Int32, types.Int64,
+					types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+					rightNode = IRTree(CallExpression, KindExpr,
+						Leaf(Identifier, "static_cast<"+getCppTypeName(t)+">("), rightNode, Leaf(RightParen, ")"))
+				}
+			}
+		}
 		rightNode = IRTree(UnaryExpression, KindExpr,
 			Leaf(UnaryOperator, "~"), Leaf(LeftParen, "("), rightNode, Leaf(RightParen, ")"))
 	}
@@ -2376,7 +2390,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		// assignment evaluates the RHS before the target.
 		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
 			Leaf(WhiteSpace, ind),
-			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { goany_target &= ~goany_rhs(); })("),
+			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_rhs()); })("),
 			tokens[0],
 			Leaf(Identifier, ", [&]() { return "),
 			tokens[1],
