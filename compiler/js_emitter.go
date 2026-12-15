@@ -736,14 +736,14 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	left, right = leftNode.Serialize(), rightNode.Serialize()
 	op := node.Op.String()
 	if jsBasicKind(e.getExprGoType(node)) == types.Float32 {
+		if value, ok := e.jsFloat32Constant(node); ok {
+			e.fs.AddLeaf(value, TagLiteral, nil)
+			return
+		}
 		switch node.Op {
 		case token.ADD, token.SUB, token.MUL, token.QUO:
-			if value, ok := e.jsFloat32Constant(node); ok {
-				e.fs.AddLeaf(value, TagLiteral, nil)
-			} else {
-				e.fs.AddTree(jsRoundFloat32(IRTree(BinaryExpression, KindExpr,
-					leftNode, Leaf(BinaryOperator, " "+op+" "), rightNode)))
-			}
+			e.fs.AddTree(jsRoundFloat32(IRTree(BinaryExpression, KindExpr,
+				leftNode, Leaf(BinaryOperator, " "+op+" "), rightNode)))
 			return
 		}
 	}

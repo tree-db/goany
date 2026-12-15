@@ -1243,6 +1243,14 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 			ast.Inspect(arg, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if ok && !e.pkg.TypesInfo.Types[call.Fun].IsType() && e.pkg.TypesInfo.Types[call].Value == nil {
+					if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+						if b, ok := e.pkg.TypesInfo.Uses[id].(*types.Builtin); ok {
+							switch b.Name() {
+							case "len", "cap", "min", "max", "real", "imag", "complex", "make", "new":
+								return true // Still inspect arguments for nested callbacks.
+							}
+						}
+					}
 					unsupportedNativeOperator(e.pkg, call.Pos(), "C++ byte append to indexed destination with a call requires shared slice storage")
 				}
 				return true
@@ -2582,10 +2590,17 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			if !nativeStableTarget(idx.X) || target.Type != IndexExpression || len(target.Children) != 4 {
 				unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable slice variable or field")
 			}
+			index, readIndex := target.Children[2], "goany_index"
+			if nativeStableTarget(idx.Index) {
+				// The RHS can change a variable index. Delay only the read,
+				// keeping calls in an effectful index before the RHS.
+				index = IRTree(ParenExpression, KindExpr, Leaf(Identifier, "[&]() { return "), index, Leaf(Identifier, "; }"))
+				readIndex += "()"
+			}
 			e.fs.AddTree(IRTree(AssignStatement, KindStmt,
 				Leaf(WhiteSpace, ind),
-				Leaf(Identifier, "([](auto& goany_base, auto goany_index, auto&& goany_rhs) { auto goany_mask = goany_rhs(); auto& goany_target = goany_base.at(goany_index); goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_mask); })("),
-				target.Children[0], Leaf(Comma, ", "), target.Children[2],
+				Leaf(Identifier, "([](auto& goany_base, auto goany_index, auto&& goany_rhs) { auto goany_mask = goany_rhs(); auto& goany_target = goany_base.at("+readIndex+"); goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_mask); })("),
+				target.Children[0], Leaf(Comma, ", "), index,
 				Leaf(Identifier, ", [&]() { return "),
 				e.bitClearOperand(node.Rhs[0], tokens[1]),
 				Leaf(Identifier, "; });"), Leaf(NewLine, "\n"),
