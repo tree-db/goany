@@ -789,6 +789,7 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 				switch b.Kind() {
 				case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
 					leftNode = e.bitClearOperand(node.X, leftNode)
+					rightNode = e.bitClearOperand(node.Y, rightNode)
 					e.fs.AddTree(IRTree(CallExpression, KindExpr,
 						Leaf(Identifier, fmt.Sprintf("goany_fixed_shift<%s, %t>(std::tuple{", getCppTypeName(b), node.Op == token.SHL)),
 						leftNode, Leaf(Comma, ", "), rightNode, Leaf(Identifier, "})")))

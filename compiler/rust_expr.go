@@ -1084,19 +1084,21 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 		} else {
 			keyExpr = fmt.Sprintf("Rc::new(%s%s)", idxCode, keyCast)
 		}
-		castExpr := ""
-		if valType == "hmap::HashMap" {
-			zero := rustEmptyMap(mapGoType.Underlying().(*types.Map).Elem())
-			castExpr = ".downcast_ref::<hmap::HashMap>().cloned().unwrap_or_else(|| " + zero + ")"
-		} else if valType != "Rc<dyn Any>" {
-			// Reading a missing key produces the zero value even when a
-			// previous index already yielded an empty intermediate map.
+		prefix, castExpr := "", ""
+		if valType != "Rc<dyn Any>" {
 			elem := mapGoType.Underlying().(*types.Map).Elem()
-			castExpr = fmt.Sprintf(".downcast_ref::<%s>().cloned().unwrap_or_else(|| %s)", valType, e.rustDefaultForGoType(elem))
+			zero := e.rustDefaultForGoType(elem)
+			if valType == "hmap::HashMap" {
+				zero = rustEmptyMap(elem)
+			}
+			// hashMapGet returns a nested Rc<dyn Any> sentinel on a miss.
+			// A present but incorrectly boxed value must fail the downcast.
+			prefix = "(match "
+			castExpr = fmt.Sprintf(` { v if v.is::<Rc<dyn Any>>() => %s, v => v.downcast_ref::<%s>().expect("map value type mismatch").clone() })`, zero, valType)
 		}
 		mapRef := e.rustMapArgument(xCode)
 		token := IRTree(IndexExpression, KindExpr,
-			Leaf(Identifier, "hmap::hashMapGet"),
+			Leaf(Identifier, prefix+"hmap::hashMapGet"),
 			Leaf(LeftParen, "("),
 			Leaf(Identifier, mapRef),
 			Leaf(Comma, ","),
@@ -1729,7 +1731,7 @@ func (e *RustEmitter) PostVisitCompositeLit(node *ast.CompositeLit, indent int) 
 					} else {
 						keyExpr = "Rc::new(" + keyStr + keyCast + ")"
 					}
-					valExpr := valStr
+					valExpr := e.typedMapValue(mapUnderlying.Elem(), valStr)
 					if !isCopyType(mapUnderlying.Elem()) {
 						valExpr = valStr + ".clone()"
 					}
