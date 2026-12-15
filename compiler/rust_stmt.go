@@ -1778,13 +1778,19 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 			keyCastExpr = ".downcast_ref::<" + keyType + ">().unwrap().clone()"
 		}
 
-		mapKeysRef := rustMapRead(xCode)
+		// Keep a single borrow of the range operand. A temporary returned by
+		// a call lives through the loop and the call runs exactly once.
+		mapKeysRef := e.mapTemporary(node.Body)
+		rangeMap := e.Opt.mapOperand(tokens[idx-1])
 		ind4 := ind + "    "
 		ind8 := ind + "        "
 		var children []IRNode
 		children = append(children,
 			Leaf(WhiteSpace, ind),
 			Leaf(LeftBrace, "{"),
+			Leaf(NewLine, "\n"),
+			Leaf(WhiteSpace, ind4),
+			Leaf(Identifier, "let "+mapKeysRef+" = "+rustMapRead(rangeMap)+";"),
 			Leaf(NewLine, "\n"),
 			// let keysVar = hmap::hashMapKeys(mapKeysRef);
 			Leaf(WhiteSpace, ind4),
@@ -1861,7 +1867,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 				Leaf(WhiteSpace, " "),
 				Leaf(Assignment, "="),
 				Leaf(WhiteSpace, " "),
-				Leaf(Identifier, "hmap::hashMapGet("+rustMapRead(xCode)+", "+keysVar+"["+loopIdx+" as usize].clone())"+castExpr),
+				Leaf(Identifier, "hmap::hashMapGet("+mapKeysRef+", "+keysVar+"["+loopIdx+" as usize].clone())"+castExpr),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)
@@ -2253,7 +2259,15 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 		if id, ok := n.(*ast.Ident); ok {
 			obj := info.Uses[id]
 			if obj != nil && obj.Parent() != nil && (obj.Pos() < lit.Pos() || obj.Pos() > lit.End()) {
-				captures[obj] = true
+				// Expanding an earlier closure embeds all of its free names
+				// here, including captures of further expanded closures.
+				if nested, ok := e.localClosureCaptures[obj]; ok {
+					for outer := range nested {
+						captures[outer] = true
+					}
+				} else {
+					captures[obj] = true
+				}
 			}
 		}
 		return true
@@ -2268,16 +2282,15 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 			return false
 		}
 		for capture := range captures {
-			// A previously expanded closure may refer to additional names.
-			// Keep this closure at its declaration site in that case.
-			if _, inlined := e.localClosureBodies[capture]; inlined {
-				return false
-			}
 			_, bound := scope.LookupParent(capture.Name(), use.Pos())
 			if bound != capture {
 				return false
 			}
 		}
 	}
+	if e.localClosureCaptures == nil {
+		e.localClosureCaptures = make(map[types.Object]map[types.Object]bool)
+	}
+	e.localClosureCaptures[info.Defs[name]] = captures
 	return true
 }

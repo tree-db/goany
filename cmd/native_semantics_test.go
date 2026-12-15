@@ -226,6 +226,10 @@ func main() {
     y := x + 1
     y &^= 1
     fmt.Println(int(y))
+    small := uint8(1)
+    fmt.Println(small << 1)
+    fmt.Println(uint8(255) &^ small)
+    fmt.Println(int8(-4) >> small)
     items:=[]item{{X:7}}
     fmt.Println(items[0].X)
     fmt.Println(signal(7) &^ signal(2))
@@ -569,7 +573,17 @@ func TestNativeRustStringMapLookup(t *testing.T) {
 
 import "fmt"
 
+func source() map[string]int {
+	fmt.Println("source")
+	m := make(map[string]int)
+	m["a"] = 23
+	return m
+}
+
 func main() {
+	for _, v := range source() {
+		fmt.Println(v)
+	}
 	m := make(map[string]int)
 	deep := make(map[string]map[string]map[string]int)
 	deep["a"] = make(map[string]map[string]int)
@@ -601,6 +615,9 @@ func main() {
 }
 `
 	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){"rust": func(t *testing.T, code string) {
+		if !strings.Contains(code, "hashMapLen(&(m))") {
+			t.Fatal("expected len to borrow without cloning")
+		}
 		if strings.Contains(code, "hashMapGet(m.clone()") || !strings.Contains(code, "hashMapGet(&(m),") {
 			t.Fatal("expected borrowed map lookups in both modes")
 		}
@@ -611,6 +628,13 @@ func TestNativeRustTransitiveCapture(t *testing.T) {
 	const fixture = `package main
 import "fmt"
 func main() {
+	count := 0
+	inc := func() { count++ }
+	twice := func() { inc(); inc() }
+	twice()
+	fmt.Println(count)
+	twice()
+	fmt.Println(count)
 	x := 7
 	f := func() int { return x }
 	g := func() int { return f() }

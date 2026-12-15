@@ -464,9 +464,14 @@ std::string string_format(const std::string fmt, ...) {
 void println() { printf("\n"); }
 
 void println(std::int8_t val) { printf("%d\n", val); }
+void println(std::uint8_t val) { printf("%d\n", static_cast<int>(val)); }
 
 template<typename T>
 void println(const T& val) { std::cout << val << std::endl;}
+
+void printf(const unsigned char c) {
+  std::cout << static_cast<unsigned>(c);
+}
 
 void printf(const signed char c) {
   std::cout << (int)c;
