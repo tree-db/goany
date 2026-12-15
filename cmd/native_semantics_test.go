@@ -569,6 +569,8 @@ func TestNativeRustStringMapLookup(t *testing.T) {
 
 import "fmt"
 
+type Counters struct { M map[string]int }
+
 func source() map[string]int {
 	fmt.Println("source")
 	m := make(map[string]int)
@@ -577,6 +579,12 @@ func source() map[string]int {
 }
 
 func main() {
+	s := Counters{M: make(map[string]int)}
+	s.M["a"] = 42
+	for k, v := range s.M {
+		s.M[k] = v + 1
+	}
+	fmt.Println(s.M["a"])
 	for _, v := range source() {
 		fmt.Println(v)
 	}
