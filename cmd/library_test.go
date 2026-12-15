@@ -11,6 +11,10 @@ import (
 
 func TestLibrary(t *testing.T) {
 	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	if err := os.Mkdir(source, 0755); err != nil {
+		t.Fatal(err)
+	}
 	tool := filepath.Join(dir, "goany.exe")
 	write := func(name, s string) string {
 		t.Helper()
@@ -31,9 +35,9 @@ func TestLibrary(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", tool, ".").CombinedOutput(); err != nil {
 		t.Fatalf("CLI: %v %s", err, out)
 	}
-	write("go.mod", "module example.org/lib\n\ngo 1.24\n")
+	write("source/go.mod", "module example.org/lib\n\ngo 1.24\n")
 	// A Go package with assembler declarations needs a non-Go source file.
-	write("external.s", "// external implementation supplied by the client\n")
+	write("source/external.s", "// external implementation supplied by the client\n")
 	src := `package selected
  const high uint32=0x80000000
  type Value struct { Length uint32 }
@@ -44,11 +48,11 @@ func TestLibrary(t *testing.T) {
  func Use(x uint32)uint32{return native(x)}
  func unrelated(){ ch:=make(chan int); close(ch) }
  `
-	write("source.go", src)
+	write("source/source.go", src)
 	stem := filepath.Join(dir, "selected")
 	generate := func(backend, exports, want string, extra ...string) {
 		t.Helper()
-		args := []string{"-source", dir, "-library", "-backend", backend, "-exports", exports, "-output", stem}
+		args := []string{"-source", source, "-library", "-backend", backend, "-exports", exports, "-output", stem}
 		output, err := exec.Command(tool, append(args, extra...)...).CombinedOutput()
 		if (err != nil) != (want != "") || !strings.Contains(string(output), want) || bytes.Contains(output, []byte("panic:")) {
 			t.Fatalf("%v: expected %q got %v %s", args, want, err, output)
@@ -69,18 +73,18 @@ func TestLibrary(t *testing.T) {
 		{"func Bad(x uint32)uint32{return x/2}", "operator"},
 		{"func Bad(x uint32)uint32{return Bad2(x)};func Bad2(x uint32)uint32", "requires a Go body"},
 	} {
-		write("source.go", src+bad.decl)
+		write("source/source.go", src+bad.decl)
 		generate("cpp", "Bad", bad.reason)
 	}
 	if _, err := os.Stat(stem + ".hpp"); !os.IsNotExist(err) {
 		t.Fatal("selection emitted an artifact")
 	}
-	write("source.go", src)
+	write("source/source.go", src)
 	generate("cpp", "Use", "requires a Go body")
 	const bind = `{"go":"native","native":"external_mask","params":["uint32"],"result":"uint32"}`
 	for _, bad := range []string{strings.Replace(bind, "{", `{"native":"alias",`, 1), strings.Replace(bind, "native", "missing", 1), bind + "," + bind, strings.Replace(bind, "uint32", "uint16", 1), strings.Replace(bind, "external_mask", "bad;code", 1)} {
 		path := write("bindings.json", "["+bad+"]")
-		out, err := exec.Command(tool, "-source", dir, "-library", "-backend", "cpp", "-exports", "Use", "-output", stem, "-bindings", path).CombinedOutput()
+		out, err := exec.Command(tool, "-source", source, "-library", "-backend", "cpp", "-exports", "Use", "-output", stem, "-bindings", path).CombinedOutput()
 		if err == nil || bytes.Contains(out, []byte("panic:")) {
 			t.Fatalf("bad binding %s: %s", bad, out)
 		}
@@ -88,11 +92,11 @@ func TestLibrary(t *testing.T) {
 	binding := write("bindings.json", "["+bind+"]")
 	generate("cpp", "Strip", "unused binding", "-bindings", binding)
 	// A bound implementation is opaque even if its Go body is unsupported.
-	write("source.go", strings.Replace(src, "func native(x uint32)uint32", "func native(x uint32)uint32{ return x/2 }", 1))
+	write("source/source.go", strings.Replace(src, "func native(x uint32)uint32", "func native(x uint32)uint32{ return x/2 }", 1))
 	generate("cpp", "Use", "", "-check-sema", "-bindings", binding)
-	write("source.go", src)
+	write("source/source.go", src)
 	for _, backend := range []string{"cpp", "rust"} {
-		t.Run(backend, func(t *testing.T) {
+		func() {
 			ext := ".hpp"
 			cc := "g++"
 			if backend == "rust" {
@@ -129,6 +133,6 @@ func TestLibrary(t *testing.T) {
 				run(cc, "--edition=2021", "client.rs", "--extern", "selected=libselected.rlib", "-o", bin)
 			}
 			run(bin)
-		})
+		}()
 	}
 }
