@@ -1108,7 +1108,11 @@ func (e *CppEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 // ============================================================
 
 func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
-	if len(node.Args) == 0 {
+	fun, ok := ast.Unparen(node.Fun).(*ast.Ident)
+	if !ok || len(node.Args) == 0 || e.pkg == nil || e.pkg.TypesInfo == nil {
+		return false
+	}
+	if _, ok := e.pkg.TypesInfo.ObjectOf(fun).(*types.Builtin); !ok {
 		return false
 	}
 	t := e.getExprGoType(node.Args[0])
