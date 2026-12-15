@@ -734,6 +734,13 @@ import "fmt"
 type S struct{ Mask uint32 }
 
 func main() {
+	var max uint32 = 4294967295
+	fmt.Println(max*max &^ 2)
+	var y uint32 = 1
+	y &^= max*max
+	fmt.Println(y)
+	max *= max
+	fmt.Println(max)
 	var x uint32 = 7
 	values := []uint32{7}
 	s := S{Mask: 7}
@@ -890,6 +897,7 @@ import "fmt"
 func main() {
 	var x uint32 = 7
 	n := 32
+	for i := x &^ (1 << n); i < 9; i++ { fmt.Println(i) }
 	fmt.Println(x &^ (1 << n))
 	x &^= (1 << n)
 	fmt.Println(x)
