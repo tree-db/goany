@@ -2992,6 +2992,8 @@ func (e *CppEmitter) PostVisitDeclStmt(node *ast.DeclStmt, indent int) {
 				Leaf(Identifier, typeStr),
 				Leaf(WhiteSpace, " "),
 				Leaf(Identifier, nameStr),
+				Leaf(LeftBrace, "{"),
+				Leaf(RightBrace, "}"),
 				Leaf(Semicolon, ";"),
 				Leaf(NewLine, "\n"),
 			)

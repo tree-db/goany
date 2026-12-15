@@ -87,6 +87,13 @@ s := "hello"
 std::string s = "hello";
 ```
 
+### Local variables without initializers
+
+Local variables are value-initialized to Go's zero value. For example, a
+`var sum float32` accumulator is emitted as `float sum{};`, and a slice
+local starts as an empty vector. Map locals use the backend's map
+initialization path.
+
 ### Multi-value declarations
 
 ```go
