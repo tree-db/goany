@@ -610,6 +610,10 @@ func main() {
 	for _, v := range m {
 		fmt.Println(v)
 	}
+	for k, v := range m {
+		m[k] = v + 1
+	}
+	fmt.Println(m["hello"])
 	clear(m)
 	fmt.Println(len(m))
 }
