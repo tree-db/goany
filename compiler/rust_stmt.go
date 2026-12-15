@@ -199,7 +199,7 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	if tokStr == ":=" && len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 		if funcLit, isFuncLit := node.Rhs[0].(*ast.FuncLit); isFuncLit {
 			hasParams := funcLit.Type.Params != nil && funcLit.Type.Params.NumFields() > 0
-			if ident, ok := node.Lhs[0].(*ast.Ident); ok && !hasParams && e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Defs[ident] != nil {
+			if ident, ok := node.Lhs[0].(*ast.Ident); ok && !hasParams && e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Defs[ident] != nil && e.canInlineLocalClosure(ident, funcLit) {
 				if e.localClosureBodies == nil {
 					e.localClosureBodies = make(map[types.Object]string)
 				}
@@ -2246,4 +2246,36 @@ func (e *RustEmitter) PreVisitBranchStmt(node *ast.BranchStmt, indent int) {
 			Leaf(NewLine, "\n"),
 		))
 	}
+}
+
+// Inlining a closure at a use site with a shadowed capture would silently
+// rebind the name. Keep the original declaration whenever bindings differ.
+func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) bool {
+	info := e.pkg.TypesInfo
+	captures := map[types.Object]bool{}
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			obj := info.Uses[id]
+			if obj != nil && obj.Parent() != nil && (obj.Pos() < lit.Pos() || obj.Pos() > lit.End()) {
+				captures[obj] = true
+			}
+		}
+		return true
+	})
+	for use, obj := range info.Uses {
+		if obj != info.Defs[name] {
+			continue
+		}
+		scope := e.pkg.Types.Scope().Innermost(use.Pos())
+		if scope == nil {
+			return false
+		}
+		for capture := range captures {
+			_, bound := scope.LookupParent(capture.Name(), use.Pos())
+			if bound != capture {
+				return false
+			}
+		}
+	}
+	return true
 }
