@@ -514,7 +514,7 @@ std::vector<std::uint8_t>& goany_append_bytes_in_place(
 template <typename Dest, typename Elements>
 std::vector<std::uint8_t> goany_append_bytes(
     std::tuple<std::tuple<Dest>, std::tuple<Elements>> args) {
-  auto result = std::move(std::get<0>(std::get<0>(args)));
+  auto result = std::forward<Dest>(std::get<0>(std::get<0>(args)));
   const auto& extra = std::get<0>(std::get<1>(args));
   result.insert(result.end(), extra.begin(), extra.end());
   return result;
@@ -1207,12 +1207,15 @@ func (e *CppEmitter) emitByteAppend(node *ast.CallExpr, emitted []IRNode) bool {
 		unsupportedNativeOperator(e.pkg, node.Lparen, "C++ byte append could not lower its arguments")
 	}
 	// Capture by value before a later argument can invalidate an indexed
-	// destination. The proven self-append path alone may borrow it.
+	// destination. A stable variable or field can instead be copied after
+	// argument evaluation so mutations to its elements remain visible.
 	capture, closeCapture := "std::tuple{", "}, "
 	helper := "goany_append_bytes"
+	if nativeStableTarget(node.Args[0]) {
+		capture, closeCapture = "std::forward_as_tuple(", "), "
+	}
 	if e.selfAppendByteCall == node {
 		helper = "goany_append_bytes_in_place"
-		capture, closeCapture = "std::forward_as_tuple(", "), "
 	}
 	children := []IRNode{Leaf(Identifier, helper+"(std::tuple{"+capture),
 		args[0], Leaf(Identifier, closeCapture)}
@@ -2485,18 +2488,6 @@ func (e *CppEmitter) PostVisitAssignStmtRhs(node *ast.AssignStmt, indent int) {
 	}
 }
 
-// Field selection from a local has stable storage. An indexed element or
-// temporary may expire if a later argument reallocates its container.
-func cppStableTarget(expr ast.Expr) bool {
-	switch x := ast.Unparen(expr).(type) {
-	case *ast.Ident:
-		return true
-	case *ast.SelectorExpr:
-		return cppStableTarget(x.X)
-	}
-	return false
-}
-
 func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	// Check for self-slice optimization: x = x[low:] → x.erase(...)
 	eraseStmt := e.selfSliceEraseStmt
@@ -2549,7 +2540,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		// the RHS. A call there may reallocate the underlying storage.
 		if idx, ok := ast.Unparen(node.Lhs[0]).(*ast.IndexExpr); ok {
 			target := unparenNativeTarget(tokens[0])
-			if !cppStableTarget(idx.X) || target.Type != IndexExpression || len(target.Children) != 4 {
+			if !nativeStableTarget(idx.X) || target.Type != IndexExpression || len(target.Children) != 4 {
 				unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable slice variable or field")
 			}
 			e.fs.AddTree(IRTree(AssignStatement, KindStmt,
@@ -2562,7 +2553,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			))
 			return
 		}
-		if !cppStableTarget(node.Lhs[0]) {
+		if !nativeStableTarget(node.Lhs[0]) {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable variable or field")
 		}
 		// Bind the target before running the RHS thunk. C++ built-in compound

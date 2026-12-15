@@ -36,6 +36,7 @@ type RustEmitter struct {
 	lastIndexKeyCode string
 	mapAssignVar     string
 	mapAssignKey     string
+	lhsIndices       map[*ast.IndexExpr]string
 	structKeyTypes   map[string]string
 	// For loop components (stacks for nesting)
 	forInitStack []string
@@ -136,6 +137,66 @@ func collectMapIndexChain(expr ast.Expr) []*ast.IndexExpr {
 	return chain
 }
 
+// Evaluate calls in index expressions from left to right before RHS calls.
+// The Go compiler may load ordinary variable keys after those calls. Delay
+// extracting maps until then so a changed variable selects the right entry.
+func (e *RustEmitter) prepareMapWrite(sb *strings.Builder, ind string, chain []*ast.IndexExpr, rhs ast.Expr, code string) string {
+	calls := func(expr ast.Expr) bool {
+		found := false
+		ast.Inspect(expr, func(n ast.Node) bool {
+			if _, ok := n.(*ast.CallExpr); ok {
+				found = true
+			}
+			return !found
+		})
+		return found
+	}
+	for _, idx := range chain {
+		if calls(idx.Index) {
+			name := e.mapTemporary(idx)
+			fmt.Fprintf(sb, "%slet %s = %s;\n", ind, name, e.lhsIndices[idx])
+			e.lhsIndices[idx] = name
+		}
+	}
+	if calls(rhs) {
+		name := e.mapTemporary(rhs)
+		fmt.Fprintf(sb, "%slet %s = %s;\n", ind, name, code)
+		return name
+	}
+	return code
+}
+
+// Capture the emitted Rust key exactly once. Reading it again during
+// writeback can run a call twice or use a different value after the RHS.
+func (e *RustEmitter) captureMapKey(sb *strings.Builder, ind string, idx *ast.IndexExpr, key types.Type) string {
+	value := e.lhsIndices[idx]
+	if value == "" {
+		unsupportedNativeOperator(e.pkg, idx.Pos(), "Rust map assignment requires an emitted key")
+	}
+	if isRustStringKey(key) {
+		value = "(" + value + ").to_string()"
+	} else {
+		value = "(" + value + ")" + getRustKeyCast(key)
+	}
+	name := e.mapTemporary(idx)
+	fmt.Fprintf(sb, "%slet %s: Rc<dyn Any> = Rc::new(%s);\n", ind, name, value)
+	return name + ".clone()"
+}
+
+func (e *RustEmitter) mapTemporary(at ast.Expr) string {
+	scope := e.pkg.Types.Scope().Innermost(at.Pos())
+	for {
+		e.nestedMapCounter++
+		name := fmt.Sprintf("__goany_map_%d", e.nestedMapCounter)
+		if scope == nil {
+			return name
+		}
+		if _, obj := scope.LookupParent(name, at.Pos()); obj == nil {
+			return name
+		}
+	}
+}
+
 // emitMapSliceAssign handles map-chain-then-slice assignments like:
 //
 //	map[key][sliceIdx] = value
@@ -143,7 +204,7 @@ func collectMapIndexChain(expr ast.Expr) []*ast.IndexExpr {
 //
 // It generates extract-modify-put-back code.
 // Returns the generated code or "" if the pattern doesn't match.
-func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string, ind string) string {
+func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhs ast.Expr, rhsStr string, ind string) string {
 	// Collect the full index chain from LHS
 	chain := collectMapIndexChain(outerIdx)
 	if len(chain) < 2 {
@@ -180,11 +241,11 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 	rootMapExpr := chain[0].X
 	rootMapName := exprToString(rootMapExpr)
 
+	var sb strings.Builder
+	rhsStr = e.prepareMapWrite(&sb, ind, chain, rhs, rhsStr)
 	type mapLevel struct {
-		mapExpr ast.Expr // the map expression
-		keyStr  string   // the key as string
-		keyExpr string   // Rc::new(...) key expression
-		valType string   // Rust type of the value
+		keyExpr string
+		valType string
 	}
 
 	var levels []mapLevel
@@ -199,21 +260,9 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 		if !ok {
 			return ""
 		}
-		keyCast := getRustKeyCast(mapUnderlying.Key())
-		keyIsStr := isRustStringKey(mapUnderlying.Key())
-		keyStr := exprToString(idx.Index)
-		var keyExpr string
-		if keyIsStr {
-			keyExpr = fmt.Sprintf("Rc::new(%s.to_string())", keyStr)
-		} else {
-			keyExpr = fmt.Sprintf("Rc::new(%s%s)", keyStr, keyCast)
-		}
-		valType := e.qualifiedRustTypeName(mapUnderlying.Elem())
 		levels = append(levels, mapLevel{
-			mapExpr: currentExpr,
-			keyStr:  keyStr,
-			keyExpr: keyExpr,
-			valType: valType,
+			keyExpr: e.captureMapKey(&sb, ind, idx, mapUnderlying.Key()),
+			valType: e.qualifiedRustTypeName(mapUnderlying.Elem()),
 		})
 		currentExpr = idx // advance to the result type
 	}
@@ -224,13 +273,12 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 	// Collect all trailing slice indices (there may be more than one, e.g. map[k][0][1])
 	var sliceIndices []string
 	for i := mapCount; i < len(chain); i++ {
-		sliceIndices = append(sliceIndices, exprToString(chain[i].Index))
+		name := e.mapTemporary(chain[i])
+		fmt.Fprintf(&sb, "%slet %s = %s;\n", ind, name, e.lhsIndices[chain[i]])
+		sliceIndices = append(sliceIndices, name)
 	}
 
-	e.nestedMapCounter++
-	sliceTempVar := fmt.Sprintf("__temp_%d", e.nestedMapCounter)
-
-	var sb strings.Builder
+	sliceTempVar := e.mapTemporary(outerIdx)
 
 	// Build the hashMapGet chain to read the slice
 	getExpr := fmt.Sprintf("%s.clone()", rootMapName)
@@ -264,8 +312,7 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 		// Extract maps from outermost to one-before-innermost
 		extractExpr := fmt.Sprintf("%s.clone()", rootMapName)
 		for i := 0; i < len(levels)-1; i++ {
-			e.nestedMapCounter++
-			tempVars[i] = fmt.Sprintf("__temp_%d", e.nestedMapCounter)
+			tempVars[i] = e.mapTemporary(outerIdx)
 			sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<hmap::HashMap>().unwrap().clone();\n",
 				ind, tempVars[i], extractExpr, levels[i].keyExpr))
 			extractExpr = fmt.Sprintf("%s.clone()", tempVars[i])
@@ -295,14 +342,15 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 
 	// Get the key info for the outermost (final) map access
 	mapGoType := e.getExprGoType(outerIdxExpr.X)
-	keyCast := ""
-	keyIsStr := false
-	if mapGoType != nil {
-		if mapUnderlying, ok := mapGoType.Underlying().(*types.Map); ok {
-			keyCast = getRustKeyCast(mapUnderlying.Key())
-			keyIsStr = isRustStringKey(mapUnderlying.Key())
-		}
+	if mapGoType == nil {
+		unsupportedNativeOperator(e.pkg, outerIdxExpr.Pos(), "Rust map assignment requires a typed target")
 	}
+	mapUnderlying, ok := mapGoType.Underlying().(*types.Map)
+	if !ok {
+		unsupportedNativeOperator(e.pkg, outerIdxExpr.Pos(), "Rust map assignment requires a map target")
+	}
+	keyCast := getRustKeyCast(mapUnderlying.Key())
+	keyIsStr := isRustStringKey(mapUnderlying.Key())
 	var keyExpr string
 	if keyIsStr {
 		keyExpr = fmt.Sprintf("Rc::new(%s.clone())", e.mapAssignKey)
@@ -349,24 +397,12 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 			ind, e.mapAssignVar, e.mapAssignVar, keyExpr, rhsStr)
 	}
 
-	// Get the root map's key info
-	rootKeyCast := getRustKeyCast(rootMapUnderlying.Key())
-	rootKeyIsStr := isRustStringKey(rootMapUnderlying.Key())
-	rootKey := exprToString(chain[rootMapIdx].Index)
-	var rootKeyExpr string
-	if rootKeyIsStr {
-		rootKeyExpr = fmt.Sprintf("Rc::new((%s).to_string())", rootKey)
-	} else {
-		rootKeyExpr = fmt.Sprintf("Rc::new(%s%s)", rootKey, rootKeyCast)
-	}
-
-	// Extract the value type from root map
-	rootValType := e.qualifiedRustTypeName(rootMapUnderlying.Elem())
-
-	e.nestedMapCounter++
-	tempVar := fmt.Sprintf("__temp_%d", e.nestedMapCounter)
-
 	var sb strings.Builder
+	rhsStr = e.prepareMapWrite(&sb, ind, chain, node.Rhs[0], rhsStr)
+	keyExpr = e.captureMapKey(&sb, ind, outerIdxExpr, mapUnderlying.Key())
+	rootKeyExpr := e.captureMapKey(&sb, ind, chain[rootMapIdx], rootMapUnderlying.Key())
+	rootValType := e.qualifiedRustTypeName(rootMapUnderlying.Elem())
+	tempVar := e.mapTemporary(outerIdxExpr)
 
 	// Extract from root map
 	rootMapRef := rootMapName + ".clone()"
@@ -384,18 +420,9 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 			intermMapGoType := e.getExprGoType(idx.X)
 			if intermMapGoType != nil {
 				if intermMapUnderlying, ok := intermMapGoType.Underlying().(*types.Map); ok {
-					intermKeyCast := getRustKeyCast(intermMapUnderlying.Key())
-					intermKeyIsStr := isRustStringKey(intermMapUnderlying.Key())
-					intermKey := exprToString(idx.Index)
-					var intermKeyExpr string
-					if intermKeyIsStr {
-						intermKeyExpr = fmt.Sprintf("Rc::new((%s).to_string())", intermKey)
-					} else {
-						intermKeyExpr = fmt.Sprintf("Rc::new(%s%s)", intermKey, intermKeyCast)
-					}
+					intermKeyExpr := e.captureMapKey(&sb, ind, idx, intermMapUnderlying.Key())
 					intermValType := e.qualifiedRustTypeName(intermMapUnderlying.Elem())
-					e.nestedMapCounter++
-					innerTemp := fmt.Sprintf("__temp_%d", e.nestedMapCounter)
+					innerTemp := e.mapTemporary(idx)
 					intermMapRef := indexPrefix + ".clone()"
 					sb.WriteString(fmt.Sprintf("%slet mut %s = hmap::hashMapGet(%s, %s).downcast_ref::<%s>().unwrap().clone();\n",
 						ind, innerTemp, intermMapRef, intermKeyExpr, intermValType))
@@ -405,7 +432,8 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 			}
 		} else {
 			// Slice index on the temp
-			sliceIdx := exprToString(idx.Index)
+			sliceIdx := e.mapTemporary(idx)
+			fmt.Fprintf(&sb, "%slet %s = %s;\n", ind, sliceIdx, e.lhsIndices[idx])
 			indexPrefix = fmt.Sprintf("%s[%s as usize]", indexPrefix, sliceIdx)
 		}
 	}

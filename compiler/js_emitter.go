@@ -2256,13 +2256,20 @@ func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind, 
 		if call {
 			assignment = "(($rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
 		} else {
-			assignment = target + " = " + value(target, rhs)
+			assignment = target + " = " + value(target, "("+rhs+")")
 		}
 	case *ast.IndexExpr:
 		target := "$base[$index]"
 		assignment = "(($base, $index, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" +
 			lhs.Children[0].Serialize() + ", " + lhs.Children[2].Serialize() + ", " + rhs + ")"
 	case *ast.SelectorExpr:
+		// A struct assignment replaces its JS object. Resolve an addressable
+		// field through the current binding after RHS evaluation.
+		if nativeStableTarget(node.Lhs[0]) {
+			target := lhs.Serialize()
+			assignment = "(($rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
+			break
+		}
 		target := "$base." + lhs.Children[2].Serialize()
 		assignment = "(($base, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" +
 			lhs.Children[0].Serialize() + ", " + rhs + ")"

@@ -71,3 +71,15 @@ func exactInteger(pkg *packages.Package, expr ast.Expr) (string, bool) {
 	}
 	return "", false
 }
+
+// Field selection from a local has stable storage. An indexed element or
+// temporary may expire if a later argument reallocates its container.
+func nativeStableTarget(expr ast.Expr) bool {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		return nativeStableTarget(x.X)
+	}
+	return false
+}

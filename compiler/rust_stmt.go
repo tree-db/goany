@@ -80,6 +80,7 @@ func (e *RustEmitter) PreVisitAssignStmt(node *ast.AssignStmt, indent int) {
 
 func (e *RustEmitter) PreVisitAssignStmtLhsExpr(node ast.Expr, index int, indent int) {
 	e.inAssignLhs = true
+	clear(e.lhsIndices)
 }
 
 func (e *RustEmitter) PostVisitAssignStmtLhsExpr(node ast.Expr, index int, indent int) {
@@ -215,7 +216,7 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	// Pattern: the LHS is a slice index, but the slice comes from a map access chain
 	if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 		if outerIdx, ok := node.Lhs[0].(*ast.IndexExpr); ok {
-			code := e.emitMapSliceAssign(outerIdx, rhsStr, ind)
+			code := e.emitMapSliceAssign(outerIdx, node.Rhs[0], rhsStr, ind)
 			if code != "" {
 				mapSliceNode := IRTree(AssignStatement, KindStmt, Leaf(Identifier, code))
 				mapSliceNode.OptMeta = &OptMeta{Kind: OptMapOp}
