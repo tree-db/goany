@@ -788,15 +788,26 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		// its value before C++ selects the width of the left operand.
 		if value, ok := exactInteger(e.pkg, node); ok {
 			v := e.pkg.TypesInfo.Types[node].Value
-			if _, signed := constant.Int64Val(v); signed {
-				if value == "-9223372036854775808" {
+			_, signed := constant.Int64Val(v)
+			_, unsigned := constant.Uint64Val(v)
+			if signed || unsigned {
+				if !signed {
+					value += "ULL"
+				} else if value == "-9223372036854775808" {
 					value = "(-9223372036854775807LL - 1)"
 				}
-				e.fs.AddTree(Leaf(Identifier, "("+value+")"))
-				return
-			}
-			if _, unsigned := constant.Uint64Val(v); unsigned {
-				e.fs.AddTree(Leaf(Identifier, value+"ULL"))
+				value = "(" + value + ")"
+				// auto must deduce the Go result width, including the
+				// unsignedness of a value subsequently complemented.
+				if typ := e.getExprGoType(node); typ != nil {
+					if basic, ok := typ.Underlying().(*types.Basic); ok {
+						switch basic.Kind() {
+						case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+							value = "static_cast<" + getCppTypeName(basic) + ">" + value
+						}
+					}
+				}
+				e.fs.AddTree(Leaf(Identifier, value))
 				return
 			}
 		}
@@ -2648,7 +2659,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= requires a stable slice variable or field")
 			}
 			index, readIndex := target.Children[2], "goany_index"
-			if nativeDeferredIndex(idx.Index) {
+			if nativeDeferredIndex(e.pkg, idx.Index) {
 				// The RHS can change a variable index. Delay only the read,
 				// keeping calls in an effectful index before the RHS.
 				index = IRTree(ParenExpression, KindExpr, Leaf(Identifier, "[&]() { return "), index, Leaf(Identifier, "; }"))

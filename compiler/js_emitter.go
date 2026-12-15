@@ -2301,7 +2301,7 @@ func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind, 
 			// replaceable variable or field from its current binding.
 			base, index := lhs.Children[0].Serialize(), lhs.Children[2].Serialize()
 			target := base + "[$index]"
-			if nativeDeferredIndex(indexed.Index) {
+			if nativeDeferredIndex(e.pkg, indexed.Index) {
 				assignment = "(($rhs) => { const $index = " + index + "; " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
 			} else {
 				assignment = "(($index, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + index + ", " + rhs + ")"

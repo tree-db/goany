@@ -86,16 +86,21 @@ func nativeStableTarget(expr ast.Expr) bool {
 
 // Delay pure index reads until after the RHS, including arithmetic like i+1.
 // A call or receive has its own evaluation order and must stay before the RHS.
-func nativeDeferredIndex(expr ast.Expr) bool {
+func nativeDeferredIndex(pkg *packages.Package, expr ast.Expr) bool {
 	switch x := ast.Unparen(expr).(type) {
 	case *ast.Ident, *ast.BasicLit:
 		return true
 	case *ast.SelectorExpr:
-		return nativeDeferredIndex(x.X)
+		return nativeDeferredIndex(pkg, x.X)
 	case *ast.BinaryExpr:
-		return nativeDeferredIndex(x.X) && nativeDeferredIndex(x.Y)
+		return nativeDeferredIndex(pkg, x.X) && nativeDeferredIndex(pkg, x.Y)
+	case *ast.CallExpr:
+		// Type conversions have call syntax but only their operands can
+		// introduce effects. Do not delay a conversion of an actual call.
+		return pkg != nil && pkg.TypesInfo != nil && pkg.TypesInfo.Types[x.Fun].IsType() &&
+			len(x.Args) == 1 && nativeDeferredIndex(pkg, x.Args[0])
 	case *ast.UnaryExpr:
-		return x.Op != token.ARROW && nativeDeferredIndex(x.X)
+		return x.Op != token.ARROW && nativeDeferredIndex(pkg, x.X)
 	}
 	return false
 }
