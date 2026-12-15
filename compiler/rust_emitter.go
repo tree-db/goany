@@ -17,9 +17,17 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+// Carry the separate setup and read parts through m[f()][g()]. All key
+// calls must finish before looking up an inner map that a later call can
+// modify. Keeping the parts separate also avoids parsing emitted Rust.
+type rustMapLookup struct {
+	setup, base, key, read string
+}
+
 // A function literal inside an assignment can contain assignments of its
 // own. Each needs independent target expressions until its RHS is complete.
 type rustAssignment struct {
+	lookups               map[*ast.IndexExpr]rustMapLookup
 	lastIndexXCode        string
 	lastIndexKeyCode      string
 	mapAssignVar          string
@@ -150,24 +158,20 @@ func collectMapIndexChain(expr ast.Expr) []*ast.IndexExpr {
 // The Go compiler may load ordinary variable keys after those calls. Delay
 // extracting maps until then so a changed variable selects the right entry.
 func (e *RustEmitter) prepareMapWrite(sb *strings.Builder, ind string, chain []*ast.IndexExpr, rhs ast.Expr, code string) string {
-	calls := func(expr ast.Expr) bool {
-		found := false
-		ast.Inspect(expr, func(n ast.Node) bool {
-			if _, ok := n.(*ast.CallExpr); ok {
-				found = true
-			}
-			return !found
-		})
-		return found
-	}
 	for _, idx := range chain {
-		if calls(idx.Index) {
+		if !nativeDeferredIndex(e.pkg, idx.Index) {
 			name := e.mapTemporary(idx)
-			fmt.Fprintf(sb, "%slet %s = %s;\n", ind, name, e.lhsIndices[idx])
+			value := e.lhsIndices[idx]
+			// An indexed string is a place on the assignment LHS. Own
+			// its contents before an RHS call can modify its storage.
+			if t := e.getExprGoType(idx.Index); t != nil && isRustStringKey(t) {
+				value = "(" + value + ").to_string()"
+			}
+			fmt.Fprintf(sb, "%slet %s = %s;\n", ind, name, value)
 			e.lhsIndices[idx] = name
 		}
 	}
-	if calls(rhs) {
+	if !nativeDeferredIndex(e.pkg, rhs) {
 		name := e.mapTemporary(rhs)
 		fmt.Fprintf(sb, "%slet %s = %s;\n", ind, name, code)
 		return name

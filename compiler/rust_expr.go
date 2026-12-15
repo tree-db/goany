@@ -160,6 +160,12 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	leftNode = groupBitwiseOperand(node.Op, node.X, leftNode)
 	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
+	if node.Op == token.SHL || node.Op == token.SHR {
+		if shifted := e.fixedWidthShift(node, leftNode, rightNode); shifted != "" {
+			e.fs.AddTree(Leaf(Identifier, shifted))
+			return
+		}
+	}
 	if node.Op == token.AND_NOT {
 		op = "&"
 		// Without an explicit width, two folded constants default to i32
@@ -1102,14 +1108,19 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 			prefix = "(match "
 			castExpr = fmt.Sprintf(` { %[1]s if %[1]s.is::<Rc<dyn Any>>() => %[2]s, %[1]s => %[1]s.downcast_ref::<%[3]s>().expect("map value type mismatch").clone() })`, e.mapTemporary(node), zero, valType)
 		}
-		// A key call can update the map. For a stable base, evaluate it
-		// before taking the immutable borrow. Do not reorder calls on
-		// nontrivial map bases relative to the key.
-		if nativeDeferredIndex(e.pkg, node.X) && !nativeDeferredIndex(e.pkg, node.Index) {
+		var setup string
+		deferRead := nativeDeferredIndex(e.pkg, node.X)
+		if inner, ok := ast.Unparen(node.X).(*ast.IndexExpr); ok {
+			if prior, found := e.lookups[inner]; found {
+				setup, xCode = prior.setup, prior.read
+				deferRead = true
+				delete(e.lookups, inner)
+			}
+		}
+		if deferRead && !nativeDeferredIndex(e.pkg, node.Index) {
 			key := e.mapTemporary(node)
-			prefix = "{ let " + key + ": Rc<dyn Any> = " + keyExpr + "; " + prefix
+			setup += "let " + key + ": Rc<dyn Any> = " + keyExpr + "; "
 			keyExpr = key
-			castExpr += " }"
 		}
 		mapRef := rustMapRead(xCode)
 		token := IRTree(IndexExpression, KindExpr,
@@ -1122,6 +1133,15 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 			Leaf(RightParen, ")"),
 			Leaf(Identifier, castExpr),
 		)
+		if deferRead && !e.inAssignLhs {
+			if e.lookups == nil {
+				e.lookups = make(map[*ast.IndexExpr]rustMapLookup)
+			}
+			e.lookups[node] = rustMapLookup{setup, xCode, keyExpr, token.Serialize()}
+		}
+		if setup != "" {
+			token = IRTree(IndexExpression, KindExpr, Leaf(Identifier, "{ "+setup), token, Leaf(Identifier, " }"))
+		}
 		token.GoType = e.getExprGoType(node)
 		token.OptMeta = &OptMeta{Kind: OptMapOp}
 		e.fs.AddTree(token)
@@ -1145,10 +1165,6 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 					Leaf(WhiteSpace, " "),
 					Leaf(Identifier, "usize"),
 					Leaf(RightBracket, "]"),
-					Leaf(WhiteSpace, " "),
-					Leaf(Identifier, "as"),
-					Leaf(WhiteSpace, " "),
-					Leaf(Identifier, "i8"),
 				))
 				return
 			}
@@ -2080,4 +2096,40 @@ func rustMaskSuffix(typ types.Type) string {
 		}
 	}
 	return suffix
+}
+
+// Rust masks oversize counts in release builds and may reject them outright.
+// Evaluate operands once in order, checking the full count before narrowing.
+func (e *RustEmitter) fixedWidthShift(node *ast.BinaryExpr, left, right IRNode) string {
+	t := e.getExprGoType(node)
+	if t == nil {
+		return ""
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	if !ok {
+		return ""
+	}
+	switch b.Kind() {
+	case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+	default:
+		return ""
+	}
+	typ := rustMaskSuffix(t)
+	if v, ok := exactInteger(e.pkg, node); ok {
+		return "(" + v + typ + ")"
+	}
+	x, n := left.Serialize(), right.Serialize()
+	if v, ok := exactInteger(e.pkg, node.X); ok {
+		x = v + typ
+	}
+	if v, ok := exactInteger(e.pkg, node.Y); ok {
+		n = v + "i128"
+	}
+	value, count := e.mapTemporary(node), e.mapTemporary(node)
+	overflow := "0"
+	if node.Op == token.SHR && b.Info()&types.IsUnsigned == 0 {
+		overflow = value + " >> (" + typ + "::BITS - 1)"
+	}
+	return fmt.Sprintf("(match ((%s) as %s, (%s) as i128) { (_, ..=-1) => panic!(%q), (%s, %s) => if %s >= %s::BITS as i128 { %s } else { %s %s (%s as u32) } })",
+		x, typ, n, "negative shift count", value, count, count, typ, overflow, value, node.Op.String(), count)
 }
