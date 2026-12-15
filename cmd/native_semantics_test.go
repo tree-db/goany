@@ -265,3 +265,63 @@ func main() {
 `
 	nativeSemanticsDifferential(t, fixture, nil, "cpp")
 }
+
+func TestNativeJavaScriptFloat32(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+
+type sample float32
+
+func accumulate32(values []float32, weights []float32) float32 {
+	var sum float32 = 0
+	for i := 0; i < len(values); i++ {
+		sum += values[i] * weights[i]
+	}
+	return sum
+}
+
+func accumulate64(values []float64, weights []float64) float64 {
+	var sum float64 = 0
+	for i := 0; i < len(values); i++ {
+		sum += values[i] * weights[i]
+	}
+	return sum
+}
+
+func index32() int {
+	fmt.Println("index")
+	return 0
+}
+
+func main() {
+	fmt.Println(accumulate32([]float32{16777216, 1, -16777216}, []float32{1, 1, 1}))
+	fmt.Println(accumulate64([]float64{16777216, 1, -16777216}, []float64{1, 1, 1}))
+	fmt.Println(accumulate32([]float32{}, []float32{}))
+
+	a := float32(1.00000011920928955078125)
+	product := a * a
+	fmt.Println(product == float32(1.0000002384185791015625))
+	fmt.Println(a*a == float32(1.0000002384185791015625))
+
+	x := sample(16777216)
+	x += 1
+	x -= 16777216
+	fmt.Println(x)
+	y := float64(16777217)
+	fmt.Println(float32(y))
+	parts := []float32{16777216}
+	parts[index32()] += 1
+	fmt.Println(parts[0])
+}
+`
+	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
+		"js": func(t *testing.T, generated string) {
+			if !regexp.MustCompile(`Math\.fround\(sum \+ Math\.fround\(`).MatchString(generated) {
+				t.Fatal("float32 accumulation omits rounding of the multiplication or the sum")
+			}
+			if !regexp.MustCompile(`sum \+= values\[.*\] \* weights\[`).MatchString(generated) {
+				t.Fatal("float64 accumulation no longer uses ordinary Number arithmetic")
+			}
+		},
+	}, "js")
+}

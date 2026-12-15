@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"log"
@@ -601,7 +602,25 @@ func (e *JSEmitter) PostVisitPackage(pkg *packages.Package, indent int) {
 // Literals and Identifiers
 // ============================================================
 
+// Emit the exact JS Number representation of a Go float32 constant. The
+// constant value from type checking preserves Go's constant folding rules.
+func (e *JSEmitter) jsFloat32Constant(node ast.Expr) (string, bool) {
+	if e.pkg == nil || e.pkg.TypesInfo == nil {
+		return "", false
+	}
+	value := e.pkg.TypesInfo.Types[node]
+	if value.Value == nil || jsBasicKind(value.Type) != types.Float32 {
+		return "", false
+	}
+	rounded, _ := constant.Float32Val(value.Value)
+	return strconv.FormatFloat(float64(rounded), 'g', -1, 64), true
+}
+
 func (e *JSEmitter) PreVisitBasicLit(node *ast.BasicLit, indent int) {
+	if value, ok := e.jsFloat32Constant(node); ok {
+		e.fs.AddLeaf(value, TagLiteral, nil)
+		return
+	}
 	val := node.Value
 	// Convert Go raw strings (backticks) to JS template literals
 	// Go raw strings preserve backslashes literally, but JS template literals
@@ -708,6 +727,18 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	left, right = leftNode.Serialize(), rightNode.Serialize()
 	op := node.Op.String()
+	if jsBasicKind(e.getExprGoType(node)) == types.Float32 {
+		switch node.Op {
+		case token.ADD, token.SUB, token.MUL, token.QUO:
+			if value, ok := e.jsFloat32Constant(node); ok {
+				e.fs.AddLeaf(value, TagLiteral, nil)
+			} else {
+				e.fs.AddTree(jsRoundFloat32(IRTree(BinaryExpression, KindExpr,
+					leftNode, Leaf(BinaryOperator, " "+op+" "), rightNode)))
+			}
+			return
+		}
+	}
 	if isBitwiseOperator(node.Op) {
 		kind := jsBasicKind(e.getExprGoType(node))
 		if node.Op == token.AND_NOT && !jsFixedWidthInteger(kind) {
@@ -757,6 +788,11 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		Leaf(WhiteSpace, " "),
 		rightNode,
 	))
+}
+
+func jsRoundFloat32(value IRNode) IRNode {
+	return IRTree(CallExpression, KindExpr,
+		Leaf(Identifier, "Math.fround"), Leaf(LeftParen, "("), value, Leaf(RightParen, ")"))
 }
 
 func jsBasicKind(t types.Type) types.BasicKind {
@@ -1000,12 +1036,20 @@ func (e *JSEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 	}
 
 	// Check if this is a type conversion (e.g., int(x), ConstExpr(42))
-	// In JS, basic type conversions are identity — just emit the value.
+	// Float32 conversions round to single precision. Other basic conversions retain the value.
 	if ident, ok := node.Fun.(*ast.Ident); ok && e.pkg != nil && e.pkg.TypesInfo != nil {
 		if obj := e.pkg.TypesInfo.ObjectOf(ident); obj != nil {
 			if _, isTypeName := obj.(*types.TypeName); isTypeName {
 				underlying := obj.Type().Underlying()
 				if _, isBasic := underlying.(*types.Basic); isBasic {
+					if jsBasicKind(obj.Type()) == types.Float32 && len(tokens) > 1 {
+						if value, ok := e.jsFloat32Constant(node); ok {
+							e.fs.AddLeaf(value, TagLiteral, nil)
+						} else {
+							e.fs.AddTree(jsRoundFloat32(collectToNode(tokens[1:])))
+						}
+						return
+					}
 					// Basic type conversion: int(x) or ConstExpr(42) → just x or 42
 					if len(tokens) > 1 {
 						for _, t := range tokens[1:] {
@@ -1823,6 +1867,16 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	}
 
 	tokStr := node.Tok.String()
+	switch node.Tok {
+	case token.ADD_ASSIGN, token.SUB_ASSIGN, token.MUL_ASSIGN, token.QUO_ASSIGN:
+		if jsBasicKind(e.getExprGoType(node.Lhs[0])) == types.Float32 {
+			op := strings.TrimSuffix(tokStr, "=")
+			e.emitJSCompoundAssign(node, tokens[0], ind, func(value string) string {
+				return "Math.fround(" + value + " " + op + " " + rhsStr + ")"
+			})
+			return
+		}
+	}
 	if op, ok := jsBitwiseAssignOp(node.Tok); ok {
 		kind := jsBasicKind(e.getExprGoType(node.Lhs[0]))
 		if node.Tok == token.AND_NOT_ASSIGN && !jsFixedWidthInteger(kind) {

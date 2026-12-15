@@ -687,3 +687,11 @@ types. It preserves unsigned 32-bit results through the high bit and
 supports variable, field, and slice element targets for compound updates.
 Map element updates and wider runtime operands are reported at the Go
 operator position.
+
+### Float32 arithmetic
+
+JavaScript `Number` is double precision. The backend uses `Math.fround`
+for runtime Go `float32` conversions, addition, subtraction,
+multiplication, division, and the corresponding compound assignments.
+A float32 dot product rounds both the product and the running sum.
+Float64 arithmetic continues to use ordinary JavaScript numbers.
