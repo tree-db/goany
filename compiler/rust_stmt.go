@@ -1651,6 +1651,53 @@ func rustPathContains(info *types.Info, parent, child ast.Expr) bool {
 	return false
 }
 
+// Find local function values in the enclosing function. Follow calls by
+// object identity, including aliases and mutually recursive assignments.
+func (e *RustEmitter) rangeClosures(at token.Pos) map[types.Object][]ast.Expr {
+	bindings := map[types.Object][]ast.Expr{}
+	add := func(lhs, rhs ast.Expr) {
+		id, ok := ast.Unparen(lhs).(*ast.Ident)
+		if !ok {
+			return
+		}
+		obj := e.pkg.TypesInfo.ObjectOf(id)
+		if obj == nil {
+			return
+		}
+		if _, ok := obj.Type().Underlying().(*types.Signature); ok {
+			bindings[obj] = append(bindings[obj], ast.Unparen(rhs))
+		}
+	}
+	for _, f := range e.pkg.Syntax {
+		if f.Pos() > at || f.End() < at {
+			continue
+		}
+		for _, d := range f.Decls {
+			if d.Pos() > at || d.End() < at {
+				continue
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if len(x.Lhs) == len(x.Rhs) {
+						for i, id := range x.Lhs {
+							add(id, x.Rhs[i])
+						}
+					}
+				case *ast.ValueSpec:
+					if len(x.Names) == len(x.Values) {
+						for i, id := range x.Names {
+							add(id, x.Values[i])
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	return bindings
+}
+
 // A helper that only queries a parameter's length or capacity cannot
 // mutate or leak it. Check the actual parameter object, since reference
 // optimization does not cover maps and may be disabled.
