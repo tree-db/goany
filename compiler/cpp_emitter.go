@@ -2662,6 +2662,10 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= map targets are unsupported")
 		}
+		// A short declaration using auto can retain a promoted int. Narrow
+		// the result back to the Go width even for such a destination.
+		width := getCppTypeName(e.getExprGoType(node.Lhs[0]).Underlying())
+		update := "goany_target = static_cast<" + width + ">(goany_target & ~static_cast<" + width + ">(goany_mask));"
 		// Keep the vector and index, never a reference to an element across
 		// the RHS. A call there may reallocate the underlying storage.
 		if idx, ok := ast.Unparen(node.Lhs[0]).(*ast.IndexExpr); ok {
@@ -2678,7 +2682,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			}
 			e.fs.AddTree(IRTree(AssignStatement, KindStmt,
 				Leaf(WhiteSpace, ind),
-				Leaf(Identifier, "([](auto& goany_base, auto goany_index, auto&& goany_rhs) { auto goany_mask = goany_rhs(); auto& goany_target = goany_base.at("+readIndex+"); goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_mask); })("),
+				Leaf(Identifier, "([](auto& goany_base, auto goany_index, auto&& goany_rhs) { auto goany_mask = goany_rhs(); auto& goany_target = goany_base.at("+readIndex+"); "+update+" })("),
 				target.Children[0], Leaf(Comma, ", "), index,
 				Leaf(Identifier, ", [&]() { return "),
 				e.bitClearOperand(node.Rhs[0], tokens[1]),
@@ -2693,7 +2697,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		// assignment evaluates the RHS before the target.
 		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
 			Leaf(WhiteSpace, ind),
-			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_rhs()); })("),
+			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { auto goany_mask = goany_rhs(); "+update+" })("),
 			tokens[0],
 			Leaf(Identifier, ", [&]() { return "),
 			e.bitClearOperand(node.Rhs[0], tokens[1]),

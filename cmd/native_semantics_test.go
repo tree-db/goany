@@ -222,6 +222,10 @@ const negative = -1 &^ 1
 type item struct{X int}
 func signal(n int) uint32 {fmt.Println(n);return uint32(n)}
 func main() {
+    x := uint8(255)
+    y := x + 1
+    y &^= 1
+    fmt.Println(int(y))
     items:=[]item{{X:7}}
     fmt.Println(items[0].X)
     fmt.Println(signal(7) &^ signal(2))
@@ -952,8 +956,10 @@ func main() {
 	fmt.Println(x >> (n+1))
 	fmt.Println(x &^ (1 << (n+1)))
 	fmt.Println(x << (neg+neg))
+	fmt.Println(x << (n*n))
+	fmt.Println(x >> (uint8(0)-n))
 `
-	nativeSemanticsDifferential(t, fixture+"}\n", nil, "cpp", "js")
+	nativeSemanticsDifferential(t, fixture+"}\n", nil, "cpp", "js", "rust", "rust-refs")
 	nativeSemanticsDifferential(t, fixture+`
 	x >>= n+1
 	fmt.Println(x)

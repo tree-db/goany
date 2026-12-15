@@ -160,6 +160,30 @@ func (e *RustEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	leftNode = groupBitwiseOperand(node.Op, node.X, leftNode)
 	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
+	// Rust can reject even optimized builds for statically apparent
+	// overflow. Preserve the checked width before a parent (notably a
+	// shift count) widens the value, without flattening call operands.
+	if node.Op == token.ADD || node.Op == token.SUB || node.Op == token.MUL {
+		t := e.getExprGoType(node)
+		if typ := rustMaskSuffix(t); len(typ) > 0 {
+			switch t.Underlying().(*types.Basic).Kind() {
+			case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+				if v, ok := exactInteger(e.pkg, node); ok {
+					e.fs.AddTree(Leaf(Identifier, "("+v+typ+")"))
+					return
+				}
+				opName := map[token.Token]string{token.ADD: "wrapping_add", token.SUB: "wrapping_sub", token.MUL: "wrapping_mul"}[node.Op]
+				operand := func(expr ast.Expr, n IRNode) IRNode {
+					if v, ok := exactInteger(e.pkg, expr); ok {
+						return Leaf(Identifier, "("+v+typ+")")
+					}
+					return IRTree(ParenExpression, KindExpr, Leaf(Identifier, "(("), n, Leaf(Identifier, ") as "+typ+")"))
+				}
+				e.fs.AddTree(IRTree(CallExpression, KindExpr, operand(node.X, leftNode), Leaf(Identifier, "."+opName+"("), operand(node.Y, rightNode), Leaf(RightParen, ")")))
+				return
+			}
+		}
+	}
 	if node.Op == token.SHL || node.Op == token.SHR {
 		if shifted, ok := e.fixedWidthShift(node, leftNode, rightNode); ok {
 			e.fs.AddTree(shifted)
