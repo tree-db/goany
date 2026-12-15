@@ -1615,66 +1615,40 @@ func (e *RustEmitter) PreVisitRangeStmt(node *ast.RangeStmt, indent int) {
 
 // A map selected through an index is cloned by the current runtime.
 // Writes through the same collection may change an entry still to be read.
-func rustMapOwner(x ast.Expr) (root ast.Expr, indexed bool) {
+// Keep the path up to the first index or slice. In s.Maps[i] the
+// collection is s.Maps, so updating s.Count is independent.
+func rustMapOwner(x ast.Expr) (owner ast.Expr, indexed bool) {
+	owner = x
 	for x != nil {
 		switch part := ast.Unparen(x).(type) {
 		case *ast.IndexExpr:
 			indexed = true
-			x = part.X
+			owner, x = part.X, part.X
+		case *ast.SliceExpr:
+			owner, x = part.X, part.X
 		case *ast.SelectorExpr:
 			x = part.X
 		default:
-			return ast.Unparen(x), indexed
+			return owner, indexed
 		}
 	}
-	return nil, indexed
+	return owner, indexed
 }
 
-// Find local function values in the enclosing function. Follow calls by
-// object identity, including aliases and mutually recursive assignments.
-func (e *RustEmitter) rangeClosures(at token.Pos) map[types.Object][]ast.Expr {
-	bindings := map[types.Object][]ast.Expr{}
-	add := func(lhs, rhs ast.Expr) {
-		id, ok := ast.Unparen(lhs).(*ast.Ident)
+// Rebinding a parent also replaces its collection. Check ancestors
+// in both directions, without treating sibling fields as aliases.
+func rustPathContains(info *types.Info, parent, child ast.Expr) bool {
+	for child != nil {
+		if rustSameBinding(info, parent, child) {
+			return true
+		}
+		field, ok := ast.Unparen(child).(*ast.SelectorExpr)
 		if !ok {
-			return
+			break
 		}
-		obj := e.pkg.TypesInfo.ObjectOf(id)
-		if obj == nil {
-			return
-		}
-		if _, ok := obj.Type().Underlying().(*types.Signature); ok {
-			bindings[obj] = append(bindings[obj], ast.Unparen(rhs))
-		}
+		child = field.X
 	}
-	for _, f := range e.pkg.Syntax {
-		if f.Pos() > at || f.End() < at {
-			continue
-		}
-		for _, d := range f.Decls {
-			if d.Pos() > at || d.End() < at {
-				continue
-			}
-			ast.Inspect(d, func(n ast.Node) bool {
-				switch x := n.(type) {
-				case *ast.AssignStmt:
-					if len(x.Lhs) == len(x.Rhs) {
-						for i, id := range x.Lhs {
-							add(id, x.Rhs[i])
-						}
-					}
-				case *ast.ValueSpec:
-					if len(x.Names) == len(x.Values) {
-						for i, id := range x.Names {
-							add(id, x.Values[i])
-						}
-					}
-				}
-				return true
-			})
-		}
-	}
-	return bindings
+	return false
 }
 
 // A helper that only queries a parameter's length or capacity cannot
@@ -1750,7 +1724,8 @@ func (e *RustEmitter) checkMapRange(node *ast.RangeStmt) bool {
 			return false
 		}
 		owner, _ := rustMapOwner(lhs)
-		return rustSameBinding(e.pkg.TypesInfo, root, owner)
+		info := e.pkg.TypesInfo
+		return rustPathContains(info, root, owner) || rustPathContains(info, owner, root)
 	}
 	checkIndexed := func(lhs ast.Expr) {
 		if sharesOwner(lhs) {
@@ -1759,15 +1734,8 @@ func (e *RustEmitter) checkMapRange(node *ast.RangeStmt) bool {
 	}
 	checkWrite := func(lhs ast.Expr) {
 		checkIndexed(lhs)
-		for x := ast.Unparen(node.X); x != nil; {
-			if rustSameBinding(e.pkg.TypesInfo, x, lhs) {
-				unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot rebind a ranged map or its owner during iteration")
-			}
-			field, ok := x.(*ast.SelectorExpr)
-			if !ok {
-				break
-			}
-			x = ast.Unparen(field.X)
+		if rustPathContains(e.pkg.TypesInfo, lhs, node.X) {
+			unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot rebind a ranged map or its owner during iteration")
 		}
 	}
 	var bindings map[types.Object][]ast.Expr

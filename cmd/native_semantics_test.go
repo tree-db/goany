@@ -1155,6 +1155,7 @@ func TestNativeRustMapCallReferences(t *testing.T) {
 import "fmt"
 func key(a []int) int { return a[0] }
 func value(a []int) int { return a[1] }
+type State struct { Maps []map[int]int; Count int }
 func size(m map[int]int) int { return len(m) }
 func main() {
 	a := []int{2, 42}
@@ -1163,6 +1164,9 @@ func main() {
 	s := make([]map[int]int, 1)
 	s[0] = m
 	for range s[0] { fmt.Println(size(s[0])) }
+	state := State{Maps:s, Count:0}
+	for range state.Maps[0] { state.Count++ }
+	fmt.Println(state.Count)
 	fmt.Println(m[key(a)])
 	v, ok := m[key(a)]
 	fmt.Println(v)
@@ -1201,6 +1205,7 @@ func TestNativeRustRejectsRebinding(t *testing.T) {
 		{"x:=0; f:=func(){" + strings.Repeat("x++;", 300) + "};" + strings.Repeat("f();", 1000) + "println(x)", "Rust captured closure expansion exceeds 1 MiB"},
 		{"m:=map[int]int{1:10,2:20}; sum:=0; for _,v:=range m { sum+=v; m=make(map[int]int) }; println(sum)", "collection mutation during iteration"},
 		{"type T struct{ M map[int]int }; s:=T{M:make(map[int]int)}; for _,v:=range s.M { println(v); s.M=make(map[int]int) }", "Rust cannot rebind a ranged map"},
+		{"type T struct{ Maps []map[int]int }; s:=T{Maps:make([]map[int]int,1)}; for range s.Maps[0]{s.Maps=make([]map[int]int,1)}", "Rust cannot mutate a collection during an indexed map range"},
 		{"type T struct{ M map[int]int; N int }; s:=make([]T,1); for range s[0].M{s[0].N++}", "Rust cannot mutate a collection during an indexed map range"},
 		{"m:=make(map[int]map[int]int); for _,v:=range m[0]{println(v);m[0][1]=5}", "Rust cannot mutate a collection during an indexed map range"},
 		{"m:=make(map[int]int); reset:=func(){m=make(map[int]int)}; again:=func(){ reset() }; for _,v:=range m{println(v);again()}", "Rust cannot rebind a ranged map"},
