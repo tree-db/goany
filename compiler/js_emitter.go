@@ -660,6 +660,10 @@ func (e *JSEmitter) PreVisitBasicLit(node *ast.BasicLit, indent int) {
 }
 
 func (e *JSEmitter) PreVisitIdent(node *ast.Ident, indent int) {
+	if value, ok := e.jsFloat32Constant(node); ok {
+		e.fs.AddLeaf(value, TagLiteral, nil)
+		return
+	}
 	name := node.Name
 	// Map Go builtins
 	switch name {
@@ -1098,6 +1102,10 @@ func (e *JSEmitter) PostVisitSelectorExprSel(node *ast.Ident, indent int) {
 
 func (e *JSEmitter) PostVisitSelectorExpr(node *ast.SelectorExpr, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitSelectorExpr))
+	if value, ok := e.jsFloat32Constant(node); ok {
+		e.fs.AddLeaf(value, TagLiteral, nil)
+		return
+	}
 	xCode := ""
 	selCode := ""
 	if len(tokens) >= 1 {
@@ -1871,7 +1879,7 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	case token.ADD_ASSIGN, token.SUB_ASSIGN, token.MUL_ASSIGN, token.QUO_ASSIGN:
 		if jsBasicKind(e.getExprGoType(node.Lhs[0])) == types.Float32 {
 			op := strings.TrimSuffix(tokStr, "=")
-			e.emitJSCompoundAssign(node, tokens[0], ind, func(value string) string {
+			e.emitJSCompoundAssign(node, tokens[0], ind, rhsStr, func(value, rhsStr string) string {
 				return "Math.fround(" + value + " " + op + " " + rhsStr + ")"
 			})
 			return
@@ -1883,7 +1891,7 @@ func (e *JSEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript &^= requires a fixed-width integer of 32 bits or fewer")
 		}
 		if jsFixedWidthInteger(kind) {
-			e.emitJSCompoundAssign(node, tokens[0], ind, func(value string) string {
+			e.emitJSCompoundAssign(node, tokens[0], ind, rhsStr, func(value, rhsStr string) string {
 				return jsBitwiseExpr(value, rhsStr, op, kind)
 			})
 			return
@@ -2212,7 +2220,7 @@ func jsBitwiseAssignOp(op token.Token) (string, bool) {
 	return "", false
 }
 
-func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind string, value func(string) string) {
+func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind, rhs string, value func(string, string) string) {
 	if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
 		unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript "+node.Tok.String()+" map targets are unsupported")
 	}
@@ -2221,15 +2229,28 @@ func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind s
 	switch ast.Unparen(node.Lhs[0]).(type) {
 	case *ast.Ident:
 		target := lhs.Serialize()
-		assignment = target + " = " + value(target)
+		// Calls on the RHS may change the target. Preserve the arithmetic
+		// fast path when no call can intervene.
+		call := false
+		ast.Inspect(node.Rhs[0], func(n ast.Node) bool {
+			if _, ok := n.(*ast.CallExpr); ok {
+				call = true
+			}
+			return !call
+		})
+		if call {
+			assignment = "(($rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" + rhs + ")"
+		} else {
+			assignment = target + " = " + value(target, rhs)
+		}
 	case *ast.IndexExpr:
 		target := "$base[$index]"
-		assignment = "(($base, $index) => { " + target + " = " + value(target) + "; })(" +
-			lhs.Children[0].Serialize() + ", " + lhs.Children[2].Serialize() + ")"
+		assignment = "(($base, $index, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" +
+			lhs.Children[0].Serialize() + ", " + lhs.Children[2].Serialize() + ", " + rhs + ")"
 	case *ast.SelectorExpr:
 		target := "$base." + lhs.Children[2].Serialize()
-		assignment = "(($base) => { " + target + " = " + value(target) + "; })(" +
-			lhs.Children[0].Serialize() + ")"
+		assignment = "(($base, $rhs) => { " + target + " = " + value(target, "$rhs") + "; })(" +
+			lhs.Children[0].Serialize() + ", " + rhs + ")"
 	default:
 		unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript "+node.Tok.String()+" assignment target is unsupported")
 	}
