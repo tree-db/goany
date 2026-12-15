@@ -1703,6 +1703,23 @@ func (e *RustEmitter) PostVisitRangeStmtX(node ast.Expr, indent int) {
 	}
 }
 
+// rustSameBinding compares stable paths by object, so a shadowing
+// declaration or a write to a different instance is harmless.
+func rustSameBinding(info *types.Info, a, b ast.Expr) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	switch x := ast.Unparen(a).(type) {
+	case *ast.Ident:
+		y, ok := ast.Unparen(b).(*ast.Ident)
+		return ok && info.ObjectOf(x) != nil && info.ObjectOf(x) == info.ObjectOf(y)
+	case *ast.SelectorExpr:
+		y, ok := ast.Unparen(b).(*ast.SelectorExpr)
+		return ok && x.Sel.Name == y.Sel.Name && rustSameBinding(info, x.X, y.X)
+	}
+	return false
+}
+
 func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 	tokens := e.fs.CollectForest(string(PreVisitRangeStmt))
 	ind := rustIndent(indent / 2)
@@ -1769,13 +1786,37 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		// clear/delete needs a presence check even for a key-only range.
 		// Ordinary reads still perform just the value lookup.
 		mayRemove := false
+		// The map runtime models writes as replacement, so a later
+		// rebind cannot recover the original map's identity.
+		checkWrite := func(lhs ast.Expr) {
+			for x := ast.Unparen(node.X); x != nil; {
+				if rustSameBinding(e.pkg.TypesInfo, x, lhs) {
+					unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot rebind a ranged map or its owner during iteration")
+				}
+				field, ok := x.(*ast.SelectorExpr)
+				if !ok {
+					break
+				}
+				x = ast.Unparen(field.X)
+			}
+		}
 		ast.Inspect(node.Body, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && (id.Name == "delete" || id.Name == "clear") {
+			switch stmt := n.(type) {
+			case *ast.CallExpr:
+				if id, ok := ast.Unparen(stmt.Fun).(*ast.Ident); ok && (id.Name == "delete" || id.Name == "clear") {
 					mayRemove = true
 				}
+			case *ast.AssignStmt:
+				for _, lhs := range stmt.Lhs {
+					checkWrite(lhs)
+				}
+			case *ast.RangeStmt:
+				if stmt.Tok == token.ASSIGN {
+					checkWrite(stmt.Key)
+					checkWrite(stmt.Value)
+				}
 			}
-			return !mayRemove
+			return true
 		})
 		castExpr := ""
 		if valType != "Rc<dyn Any>" {
@@ -2247,9 +2288,36 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 		return true
 	}
 	ast.Inspect(lit.Body, collect)
+	// Only direct calls have an expression substitution. A value use
+	// needs the original binding. Distinct Rust closure types cannot
+	// be reassigned safely by the current backend.
+	calls := map[*ast.Ident]bool{}
+	for _, file := range e.pkg.Syntax {
+		if name.Pos() < file.Pos() || name.Pos() > file.End() {
+			continue
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if id, ok := ast.Unparen(x.Fun).(*ast.Ident); ok && info.Uses[id] == info.Defs[name] {
+					calls[id] = true
+				}
+			case *ast.AssignStmt:
+				for _, lhs := range x.Lhs {
+					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && info.Uses[id] == info.Defs[name] {
+						unsupportedNativeOperator(e.pkg, id.Pos(), "Rust cannot reassign a local closure")
+					}
+				}
+			}
+			return true
+		})
+	}
 	for use, obj := range info.Uses {
 		if obj != info.Defs[name] {
 			continue
+		}
+		if !calls[use] {
+			return false
 		}
 		scope := e.pkg.Types.Scope().Innermost(use.Pos())
 		if scope == nil {

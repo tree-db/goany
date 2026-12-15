@@ -1097,3 +1097,26 @@ func main(){
 `
 	nativeSemanticsDifferential(t, fixture, nil, "cpp", "js")
 }
+
+func TestNativeRustClosureValue(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main(){ f:=func() int{return 7}; g:=f; fmt.Println(g()) }
+`
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
+func TestNativeRustRejectsRebinding(t *testing.T) {
+	for _, tc := range []struct{ body, reason string }{
+		{"m:=map[int]int{1:10,2:20}; sum:=0; for _,v:=range m { sum+=v; m=make(map[int]int) }; println(sum)", "collection mutation during iteration"},
+		{"type T struct{ M map[int]int }; s:=T{M:make(map[int]int)}; for _,v:=range s.M { println(v); s.M=make(map[int]int) }", "Rust cannot rebind a ranged map"},
+		{"f:=func()int{return 1}; f=func()int{return 2}; println(f())", "Rust cannot reassign a local closure"},
+	} {
+		cli, source, out := nativeSemanticsCLI(t, "package main\nfunc main(){"+tc.body+"}\n")
+		cmd := exec.Command(cli, "--source="+source, "--output="+out, "--backend=rust")
+		got, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(got), tc.reason) {
+			t.Fatalf("expected %s, got %v\n%s", tc.reason, err, got)
+		}
+	}
+}
