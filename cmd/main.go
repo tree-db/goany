@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"goany/compiler"
+	"goany/compiler/library"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -40,7 +41,22 @@ func main() {
 	flag.BoolVar(&optimizeRefs, "optimize-refs", false, "Enable reference optimization for read-only parameters")
 	flag.BoolVar(&optimizeMemLayout, "optimize-mem-layout", false, "Enable automatic AoS-to-SoA memory layout optimization for pool structs")
 	flag.BoolVar(&checkSema, "check-sema", false, "Check syntax and semantics only, no transpilation")
+	libMode := flag.Bool("library", false, "Generate a standalone native library")
+	exports := flag.String("exports", "", "Comma-separated exported Go functions")
+	bindings := flag.String("bindings", "", "JSON native bindings for library mode")
 	flag.Parse()
+	if *libMode {
+		err := library.Generate(library.Options{Dir: sourceDir, Exports: *exports, Backend: backend, Output: output, Check: checkSema, Bindings: *bindings})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *exports != "" || *bindings != "" {
+		fmt.Fprintln(os.Stderr, "-exports and -bindings require -library")
+		os.Exit(1)
+	}
 	if sourceDir == "" {
 		fmt.Println("Please provide a source directory")
 		return
@@ -131,9 +147,9 @@ func main() {
 	useCpp := useAll || backendSet["cpp"]
 	useCs := useAll || backendSet["cs"]
 	useRust := useAll || backendSet["rust"]
-	useJs := backendSet["js"]             // JS is opt-in, not included in "all"
+	useJs := backendSet["js"]     // JS is opt-in, not included in "all"
 	useJava := backendSet["java"] // Java is opt-in, not included in "all"
-	useGo := backendSet["go"]             // Go is opt-in, not included in "all"
+	useGo := backendSet["go"]     // Go is opt-in, not included in "all"
 
 	// Build shared frontend passes
 	var frontendPasses []compiler.FrontendPass
@@ -383,7 +399,6 @@ func main() {
 			compiler.DebugLogPrintf("Successfully formatted: %s", rustFile)
 		}
 	}
-
 
 	// Use prettier for JS files
 	if useJs {
