@@ -199,12 +199,11 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	if tokStr == ":=" && len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 		if funcLit, isFuncLit := node.Rhs[0].(*ast.FuncLit); isFuncLit {
 			hasParams := funcLit.Type.Params != nil && funcLit.Type.Params.NumFields() > 0
-			if !hasParams {
-				varName := exprToString(node.Lhs[0])
+			if ident, ok := node.Lhs[0].(*ast.Ident); ok && !hasParams && e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Defs[ident] != nil {
 				if e.localClosureBodies == nil {
-					e.localClosureBodies = make(map[string]string)
+					e.localClosureBodies = make(map[types.Object]string)
 				}
-				e.localClosureBodies[varName] = rhsStr
+				e.localClosureBodies[e.pkg.TypesInfo.Defs[ident]] = rhsStr
 				// Don't emit the assignment
 				e.fs.AddTree(IRTree(AssignStatement, KindStmt, Leaf(Identifier, "")))
 				return

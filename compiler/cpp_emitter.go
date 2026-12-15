@@ -422,6 +422,23 @@ using uint64 = uint64_t;
 using float32 = float;
 using float64 = double;
 
+// Match fixed-width Go shifts before an enclosing mask can promote the result.
+// Braced tuple construction evaluates the operands once and in source order.
+template<class T, bool Left, class Pair>
+T goany_fixed_shift(Pair operands) {
+    T x = static_cast<T>(std::get<0>(operands));
+    auto n = std::get<1>(operands);
+    if constexpr (std::is_signed_v<decltype(n)>) {
+        if (n < 0) goany_panic("negative shift amount");
+    }
+    if (static_cast<std::uint64_t>(n) >= sizeof(T) * 8) {
+        if constexpr (!Left && std::is_signed_v<T>) return x < 0 ? T(-1) : T(0);
+        return T(0);
+    }
+    if constexpr (Left) return static_cast<T>(static_cast<std::uint64_t>(x) << n);
+    return static_cast<T>(x >> n);
+}
+
 std::string string_format(const std::string fmt, ...) {
   int size =
       ((int)fmt.size()) * 2 + 50; // Use a rubric appropriate for your code
@@ -766,6 +783,20 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 	leftNode = groupBitwiseOperand(node.Op, node.X, leftNode)
 	rightNode = groupBitwiseOperand(node.Op, node.Y, rightNode)
 	op := node.Op.String()
+	if node.Op == token.SHL || node.Op == token.SHR {
+		if t := e.getExprGoType(node); t != nil && e.pkg.TypesInfo.Types[node].Value == nil {
+			if b, ok := t.Underlying().(*types.Basic); ok {
+				switch b.Kind() {
+				case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
+					leftNode = e.bitClearOperand(node.X, leftNode)
+					e.fs.AddTree(IRTree(CallExpression, KindExpr,
+						Leaf(Identifier, fmt.Sprintf("goany_fixed_shift<%s, %t>(std::tuple{", getCppTypeName(b), node.Op == token.SHL)),
+						leftNode, Leaf(Comma, ", "), rightNode, Leaf(Identifier, "})")))
+					return
+				}
+			}
+		}
+	}
 	if node.Op == token.AND_NOT {
 		// In an untyped constant expression an unsigned mask could change
 		// the sign of the result. Use the exact Go value before promotion.

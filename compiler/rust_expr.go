@@ -537,16 +537,11 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 		}
 	}()
 
-	// Local closure inlining: replace parameterless closure call with inline body block
-	if ident, ok := node.Fun.(*ast.Ident); ok {
-		if body, found := e.localClosureBodies[ident.Name]; found {
-			if braceIdx := strings.Index(body, "{"); braceIdx >= 0 {
-				// A return in an inlined block would exit the enclosing
-				// function. Invoke the closure here to keep its return scope.
-				e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, "(|| "+body[braceIdx:]+")()")))
-			} else {
-				e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, "{ "+body+" }")))
-			}
+	// Invoke the complete closure so return exits its own scope and literal
+	// results have the declared width even when stored behind dyn Any.
+	if ident, ok := ast.Unparen(node.Fun).(*ast.Ident); ok && e.pkg != nil && e.pkg.TypesInfo != nil {
+		if closure, found := e.localClosureBodies[e.pkg.TypesInfo.Uses[ident]]; found {
+			e.fs.AddTree(IRTree(CallExpression, KindExpr, Leaf(Identifier, "("+closure+")()")))
 			return
 		}
 	}
@@ -1090,12 +1085,14 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 			keyExpr = fmt.Sprintf("Rc::new(%s%s)", idxCode, keyCast)
 		}
 		castExpr := ""
-		if valType != "Rc<dyn Any>" {
-			castExpr = fmt.Sprintf(".downcast_ref::<%s>().unwrap().clone()", valType)
-		}
 		if valType == "hmap::HashMap" {
 			zero := rustEmptyMap(mapGoType.Underlying().(*types.Map).Elem())
 			castExpr = ".downcast_ref::<hmap::HashMap>().cloned().unwrap_or_else(|| " + zero + ")"
+		} else if valType != "Rc<dyn Any>" {
+			// Reading a missing key produces the zero value even when a
+			// previous index already yielded an empty intermediate map.
+			elem := mapGoType.Underlying().(*types.Map).Elem()
+			castExpr = fmt.Sprintf(".downcast_ref::<%s>().cloned().unwrap_or_else(|| %s)", valType, e.rustDefaultForGoType(elem))
 		}
 		mapRef := e.rustMapArgument(xCode)
 		token := IRTree(IndexExpression, KindExpr,
