@@ -278,3 +278,5 @@ See [docs/supported-features.md](docs/supported-features.md) for detailed docume
 ## License
 
 This project is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
+
+See [Library mode](LIBRARY.md) for exporting selected functions to C++ and Rust.
