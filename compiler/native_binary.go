@@ -92,6 +92,8 @@ func nativeDeferredIndex(pkg *packages.Package, expr ast.Expr) bool {
 		return true
 	case *ast.SelectorExpr:
 		return nativeDeferredIndex(pkg, x.X)
+	case *ast.IndexExpr:
+		return nativeDeferredIndex(pkg, x.X) && nativeDeferredIndex(pkg, x.Index)
 	case *ast.BinaryExpr:
 		return nativeDeferredIndex(pkg, x.X) && nativeDeferredIndex(pkg, x.Y)
 	case *ast.CallExpr:

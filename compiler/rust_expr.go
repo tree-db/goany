@@ -139,6 +139,8 @@ func (e *RustEmitter) PostVisitBinaryExprRight(node ast.Expr, indent int) {
 
 // Match the runtime signature even if a parent flattens this expression
 // before the reference optimization pass can visit it.
+func rustMapRead(code string) string { return "&(" + code + ")" }
+
 func (e *RustEmitter) rustMapArgument(code string) string {
 	if e.Opt.OptimizeRefs {
 		return "&(" + code + ")"
@@ -561,7 +563,7 @@ func (e *RustEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 				lenNode := IRTree(CallExpression, KindExpr,
 					Leaf(Identifier, "hmap::hashMapLen"),
 					Leaf(LeftParen, "("),
-					Leaf(Identifier, e.rustMapArgument(argsStr)),
+					Leaf(Identifier, rustMapRead(argsStr)),
 					Leaf(RightParen, ")"),
 				)
 				lenNode.OptMeta = &OptMeta{Kind: OptMapOp}
@@ -1100,7 +1102,16 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 			prefix = "(match "
 			castExpr = fmt.Sprintf(` { %[1]s if %[1]s.is::<Rc<dyn Any>>() => %[2]s, %[1]s => %[1]s.downcast_ref::<%[3]s>().expect("map value type mismatch").clone() })`, e.mapTemporary(node), zero, valType)
 		}
-		mapRef := e.rustMapArgument(xCode)
+		// A key call can update the map. For a stable base, evaluate it
+		// before taking the immutable borrow. Do not reorder calls on
+		// nontrivial map bases relative to the key.
+		if nativeDeferredIndex(e.pkg, node.X) && !nativeDeferredIndex(e.pkg, node.Index) {
+			key := e.mapTemporary(node)
+			prefix = "{ let " + key + ": Rc<dyn Any> = " + keyExpr + "; " + prefix
+			keyExpr = key
+			castExpr += " }"
+		}
+		mapRef := rustMapRead(xCode)
 		token := IRTree(IndexExpression, KindExpr,
 			Leaf(Identifier, prefix+"hmap::hashMapGet"),
 			Leaf(LeftParen, "("),
