@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"log"
 	"os"
@@ -204,7 +205,10 @@ func (e *RustEmitter) mapTemporary(at ast.Node) string {
 		if scope == nil {
 			return name
 		}
-		if _, obj := scope.LookupParent(name, at.Pos()); obj == nil {
+		// Include the names introduced by the surrounding :=. They are
+		// not visible at the RHS in Go, but can shadow a temporary between
+		// the two Rust probes for a comma-ok map lookup.
+		if _, obj := scope.LookupParent(name, token.NoPos); obj == nil {
 			return name
 		}
 	}

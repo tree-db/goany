@@ -541,7 +541,8 @@ func main() {
 `
 	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
 		"js": func(t *testing.T, generated string) {
-			if !regexp.MustCompile(`\$goanyMath\.fround\(sum \+ \$goanyMath\.fround\(`).MatchString(generated) {
+			// Prettier removes redundant parentheses around the product.
+			if !regexp.MustCompile(`\$goanyMath\.fround\(sum \+ \(?\$goanyMath\.fround\(`).MatchString(generated) {
 				t.Fatal("float32 accumulation omits rounding of the multiplication or the sum")
 			}
 			if !regexp.MustCompile(`sum \+= values\[.*\] \* weights\[`).MatchString(generated) {
@@ -592,6 +593,19 @@ func main() {
 			t.Fatal("expected borrowed map lookups in both modes")
 		}
 	}}, "rust", "rust-refs")
+}
+
+func TestNativeRustCommaOKTemporary(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+	m := make(map[string]int)
+	value, __goany_map_2 := m["missing"]
+	fmt.Println(value)
+	fmt.Println(__goany_map_2)
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
 }
 
 func TestNativeRustMapKeyEvaluation(t *testing.T) {
