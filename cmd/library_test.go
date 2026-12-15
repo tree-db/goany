@@ -70,7 +70,7 @@ func TestLibrary(t *testing.T) {
 	generate(t, "cpp", "Strip", "", "-check-sema")
 	generate(t, "cpp", "Missing", "invalid")
 	generate(t, "cpp", "Strip,Strip", "duplicate")
-	for _, name := range []string{"UINT32_MAX", "INT_FAST8_MIN", "UINT_LEAST64_MAX", "SIZE_MAX", "INTPTR_MAX", "INTMAX_C", "UINT8_C", "WCHAR_MIN"} {
+	for _, name := range []string{"UINT32_WIDTH", "INT_FAST16_WIDTH", "SIZE_WIDTH", "UINT32_MAX", "INT_FAST8_MIN", "UINT_LEAST64_MAX", "SIZE_MAX", "INTPTR_MAX", "INTMAX_C", "UINT8_C", "WCHAR_MIN"} {
 		write(t, "source/source.go", src+"func "+name+"(x uint32)uint32{return x}")
 		generate(t, "cpp", name, "unsupported export name")
 	}

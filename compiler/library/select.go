@@ -187,7 +187,7 @@ func (p *program) visit(fn *types.Func) error {
 
 // The generated header includes <cstdint>. Macros expand even after
 // namespace qualifiers, and function-like macros also collide with calls.
-var integerMacro = regexp.MustCompile(`^((U?INT((_(FAST|LEAST))?(8|16|32|64)|PTR|MAX)|SIZE|PTRDIFF|SIG_ATOMIC|WCHAR|WINT)_(MIN|MAX)|U?INT(8|16|32|64|MAX)_C)$`)
+var integerMacro = regexp.MustCompile(`^((U?INT((_(FAST|LEAST))?(8|16|32|64)|PTR|MAX)|SIZE|PTRDIFF|SIG_ATOMIC|WCHAR|WINT)_(MIN|MAX|WIDTH)|U?INT(8|16|32|64|MAX)_C)$`)
 
 func safeName(name string) bool {
 	if integerMacro.MatchString(name) {
