@@ -1059,6 +1059,11 @@ func (e *RustEmitter) PostVisitIndexExpr(node *ast.IndexExpr, indent int) {
 			castExpr = fmt.Sprintf(".downcast_ref::<%s>().unwrap().clone()", valType)
 		}
 		mapRef := xCode + ".clone()"
+		// A parent (e.g. Println) may flatten the expression before the IR
+		// pass sees it. Emit the runtime's argument type at the read site.
+		if e.Opt.OptimizeRefs {
+			mapRef = "&(" + xCode + ")"
+		}
 		token := IRTree(IndexExpression, KindExpr,
 			Leaf(Identifier, "hmap::hashMapGet"),
 			Leaf(LeftParen, "("),

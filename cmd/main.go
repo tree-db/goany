@@ -279,7 +279,7 @@ func main() {
 		programFiles = append(programFiles, "cs")
 	}
 	if useRust {
-		rustRefOpt := &compiler.RefOptPass{Tag: compiler.TagRust, Enabled: true}
+		rustRefOpt := &compiler.RefOptPass{Tag: compiler.TagRust, Enabled: optimizeRefs}
 		backendPipelines = append(backendPipelines, compiler.BackendPipeline{
 			CodeGen: &compiler.BasePass{PassName: "RustGen", Emitter: &compiler.RustEmitter{
 				Emitter:         &compiler.BaseEmitter{},

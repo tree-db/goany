@@ -262,7 +262,7 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 				}
 				var keyExpr string
 				if keyIsStr {
-					keyExpr = fmt.Sprintf("Rc::new(%s.clone())", keyStr)
+					keyExpr = fmt.Sprintf("Rc::new((%s).to_string())", keyStr)
 				} else {
 					keyExpr = fmt.Sprintf("Rc::new(%s%s)", keyStr, keyCast)
 				}

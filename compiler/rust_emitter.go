@@ -54,21 +54,21 @@ type RustEmitter struct {
 	ifBodyNodes []IRNode
 	ifElseNodes []IRNode
 	// Rust-specific
-	forwardDecl      bool
-	nestedMapCounter int
-	typeAliasMap     map[string]string
-	aliases          map[string]Alias
-	currentAliasName string
-	funcReturnType      types.Type
-	savedFuncRetTypes   []types.Type // stack for nested closures
-	rangeVarCounter     int
-	inAssignLhs         bool   // true when visiting LHS of assignment
-	compoundAssignLhsName string // set when visiting RHS of compound assign (for .clone() insertion)
-	callExprArgDepth    int  // >0 when inside a call expression argument
-	compositeLitDepth   int  // >0 when inside a composite literal (struct/slice init)
-	localClosureBodies  map[string]string // maps local closure variable names to their body code
-	outputPath          string
-	outputs             []OutputEntry
+	forwardDecl           bool
+	nestedMapCounter      int
+	typeAliasMap          map[string]string
+	aliases               map[string]Alias
+	currentAliasName      string
+	funcReturnType        types.Type
+	savedFuncRetTypes     []types.Type // stack for nested closures
+	rangeVarCounter       int
+	inAssignLhs           bool              // true when visiting LHS of assignment
+	compoundAssignLhsName string            // set when visiting RHS of compound assign (for .clone() insertion)
+	callExprArgDepth      int               // >0 when inside a call expression argument
+	compositeLitDepth     int               // >0 when inside a composite literal (struct/slice init)
+	localClosureBodies    map[string]string // maps local closure variable names to their body code
+	outputPath            string
+	outputs               []OutputEntry
 }
 
 func (e *RustEmitter) SetFile(file *os.File) { e.file = file }
@@ -137,8 +137,10 @@ func collectMapIndexChain(expr ast.Expr) []*ast.IndexExpr {
 }
 
 // emitMapSliceAssign handles map-chain-then-slice assignments like:
-//   map[key][sliceIdx] = value
-//   map[k1][k2][sliceIdx] = value
+//
+//	map[key][sliceIdx] = value
+//	map[k1][k2][sliceIdx] = value
+//
 // It generates extract-modify-put-back code.
 // Returns the generated code or "" if the pattern doesn't match.
 func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string, ind string) string {
@@ -179,10 +181,10 @@ func (e *RustEmitter) emitMapSliceAssign(outerIdx *ast.IndexExpr, rhsStr string,
 	rootMapName := exprToString(rootMapExpr)
 
 	type mapLevel struct {
-		mapExpr  ast.Expr // the map expression
-		keyStr   string   // the key as string
-		keyExpr  string   // Rc::new(...) key expression
-		valType  string   // Rust type of the value
+		mapExpr ast.Expr // the map expression
+		keyStr  string   // the key as string
+		keyExpr string   // Rc::new(...) key expression
+		valType string   // Rust type of the value
 	}
 
 	var levels []mapLevel
@@ -353,7 +355,7 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 	rootKey := exprToString(chain[rootMapIdx].Index)
 	var rootKeyExpr string
 	if rootKeyIsStr {
-		rootKeyExpr = fmt.Sprintf("Rc::new(%s.clone())", rootKey)
+		rootKeyExpr = fmt.Sprintf("Rc::new((%s).to_string())", rootKey)
 	} else {
 		rootKeyExpr = fmt.Sprintf("Rc::new(%s%s)", rootKey, rootKeyCast)
 	}
@@ -386,7 +388,7 @@ func (e *RustEmitter) emitMapAssign(node *ast.AssignStmt, rhsStr string, ind str
 					intermKey := exprToString(idx.Index)
 					var intermKeyExpr string
 					if intermKeyIsStr {
-						intermKeyExpr = fmt.Sprintf("Rc::new(%s.clone())", intermKey)
+						intermKeyExpr = fmt.Sprintf("Rc::new((%s).to_string())", intermKey)
 					} else {
 						intermKeyExpr = fmt.Sprintf("Rc::new(%s%s)", intermKey, intermKeyCast)
 					}
