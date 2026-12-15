@@ -685,7 +685,9 @@ The JavaScript backend supports `&^` and `&^=` on Go's 8-, 16-, and
 32-bit integer types, including named types with one of those underlying
 types. It preserves unsigned 32-bit results through the high bit and
 supports variable, field, and slice element targets for compound updates.
-Map element updates and wider runtime operands are reported at the Go
+A direct slice lookup such as `m["k"][0] *= 2` can update the returned
+slice when the index and right-hand side are pure. Direct map element
+updates, callbacks in those slice updates and wider runtime operands are reported at the Go
 operator position.
 
 ### Float32 arithmetic

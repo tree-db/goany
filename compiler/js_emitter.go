@@ -1086,34 +1086,30 @@ func (e *JSEmitter) PostVisitCallExpr(node *ast.CallExpr, indent int) {
 
 	// Check if this is a type conversion (e.g., int(x), ConstExpr(42))
 	// Float32 conversions round to single precision. Narrow integers wrap to the declared width.
-	if ident, ok := node.Fun.(*ast.Ident); ok && e.pkg != nil && e.pkg.TypesInfo != nil {
-		if obj := e.pkg.TypesInfo.ObjectOf(ident); obj != nil {
-			if _, isTypeName := obj.(*types.TypeName); isTypeName {
-				underlying := obj.Type().Underlying()
-				if _, isBasic := underlying.(*types.Basic); isBasic {
-					if jsBasicKind(obj.Type()) == types.Float32 && len(tokens) > 1 {
-						if value, ok := e.jsFloat32Constant(node); ok {
-							e.fs.AddLeaf(value, TagLiteral, nil)
-						} else {
-							e.fs.AddTree(jsRoundFloat32(collectToNode(tokens[1:])))
-						}
-						return
-					}
-					if kind := jsBasicKind(obj.Type()); jsFixedWidthInteger(kind) && len(tokens) > 1 {
-						if exact, ok := exactInteger(e.pkg, node); ok {
-							argsStr = exact
-						}
-						e.fs.AddLeaf(jsNormalizeInteger(argsStr, kind), KindExpr, nil)
-						return
-					}
-					// Basic type conversion: int(x) or ConstExpr(42) → just x or 42
-					if len(tokens) > 1 {
-						for _, t := range tokens[1:] {
-							e.fs.AddTree(t)
-						}
-						return
-					}
+	if e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Types[node.Fun].IsType() {
+		typ := e.pkg.TypesInfo.TypeOf(node.Fun)
+		if _, isBasic := typ.Underlying().(*types.Basic); isBasic {
+			if jsBasicKind(typ) == types.Float32 && len(tokens) > 1 {
+				if value, ok := e.jsFloat32Constant(node); ok {
+					e.fs.AddLeaf(value, TagLiteral, nil)
+				} else {
+					e.fs.AddTree(jsRoundFloat32(collectToNode(tokens[1:])))
 				}
+				return
+			}
+			if kind := jsBasicKind(typ); jsFixedWidthInteger(kind) && len(tokens) > 1 {
+				if exact, ok := exactInteger(e.pkg, node); ok {
+					argsStr = exact
+				}
+				e.fs.AddLeaf(jsNormalizeInteger(argsStr, kind), KindExpr, nil)
+				return
+			}
+			// Basic type conversion: int(x) or ConstExpr(42) → just x or 42
+			if len(tokens) > 1 {
+				for _, t := range tokens[1:] {
+					e.fs.AddTree(t)
+				}
+				return
 			}
 		}
 	}
@@ -1271,6 +1267,13 @@ func (e *JSEmitter) PostVisitUnaryExpr(node *ast.UnaryExpr, indent int) {
 	xNode := collectToNode(tokens)
 	op := node.Op.String()
 	if node.Op == token.XOR {
+		if kind := jsBasicKind(e.getExprGoType(node)); kind == types.Int64 || kind == types.Uint64 {
+			if v, ok := exactInteger(e.pkg, node); ok {
+				e.fs.AddLeaf(v, TagLiteral, nil)
+				return
+			}
+			unsupportedNativeOperator(e.pkg, node.OpPos, "JavaScript ^ requires a fixed-width integer of 32 bits or fewer")
+		}
 		e.fs.AddLeaf(jsNormalizeInteger("~("+xNode.Serialize()+")", jsBasicKind(e.getExprGoType(node))), KindExpr, nil)
 		return
 	}
@@ -2295,6 +2298,19 @@ func jsBitwiseAssignOp(op token.Token) (string, bool) {
 
 func (e *JSEmitter) emitJSCompoundAssign(node *ast.AssignStmt, lhs IRNode, ind, rhs string, value func(string, string) string) {
 	if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
+		// A map lookup returning a slice retains the array reference. An
+		// update to its element needs no map writeback. Capture it once.
+		if outer, ok := ast.Unparen(node.Lhs[0]).(*ast.IndexExpr); ok {
+			if lookup, ok := ast.Unparen(outer.X).(*ast.IndexExpr); ok && e.isMapTypeExpr(lookup.X) {
+				indexed := unparenNativeTarget(lhs)
+				if _, slice := e.getExprGoType(outer.X).Underlying().(*types.Slice); slice && len(indexed.Children) == 4 &&
+					nativeDeferredIndex(e.pkg, node.Rhs[0]) && nativeDeferredIndex(e.pkg, outer.Index) {
+					assignment := "(($slice, $i, $rhs) => { $slice[$i] = " + value("$slice[$i]", "$rhs") + "; })(" + indexed.Children[0].Serialize() + ", " + indexed.Children[2].Serialize() + ", " + rhs + ")"
+					e.fs.AddTree(IRTree(AssignStatement, KindStmt, Leaf(WhiteSpace, ind), Leaf(Identifier, assignment), Leaf(Semicolon, ";"), Leaf(NewLine, "\n")))
+					return
+				}
+			}
+		}
 		unsupportedNativeOperator(e.pkg, node.TokPos, "JavaScript "+node.Tok.String()+" map targets are unsupported")
 	}
 	lhs = unparenNativeTarget(lhs)

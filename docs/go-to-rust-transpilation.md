@@ -991,8 +991,9 @@ This prevents Rust "use of moved value" errors when a variable is consumed by a 
 ### Integer bit clear
 
 Go's `x &^ y` becomes `x & !y`. Compound `&^=` supports integer variables
-and direct slice or array elements, with the index evaluated before the
-right-hand side. Other compound targets are reported at the Go operator
+and direct slice or array elements, with index calls evaluated before calls on the
+right-hand side. Pure indices such as `i` are read after the right-hand
+side, so a callback can change which element is updated. Other compound targets are reported at the Go operator
 position.
 
 Counted loops with a dynamic bound such as `i < n &^ 1` recheck the

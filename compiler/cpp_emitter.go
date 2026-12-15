@@ -506,12 +506,11 @@ void goany_append_byte_items(std::vector<std::uint8_t>& vec,
   // Go grows small byte slices in at least eight-byte allocation units.
   // Avoid repeated reallocations on the first few appends to a short key.
   if constexpr (N <= 8) {
-    if (vec.capacity() < 8 && N > vec.capacity() - vec.size()) {
+    if (vec.size() <= 8 - N && N > vec.capacity() - vec.size()) {
       vec.reserve(8);
     }
-  }
-  if constexpr (N == 1) {
-    vec.push_back(elements.front());
+    // Small fixed appends avoid the range-insert slow path on GCC 15.
+    for (auto b : elements) vec.push_back(b);
   } else {
     vec.insert(vec.end(), elements.begin(), elements.end());
   }
@@ -881,6 +880,13 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 		rightNode,
 	)
 	if node.Op == token.AND_NOT {
+		// A braced tuple sequences calls left to right even when C++
+		// would otherwise evaluate the operands of & in either order.
+		if !nativeDeferredIndex(e.pkg, node.X) && !nativeDeferredIndex(e.pkg, node.Y) {
+			result = IRTree(CallExpression, KindExpr,
+				Leaf(Identifier, "([](auto pair){return std::get<0>(pair) & std::get<1>(pair);})(std::tuple{"),
+				leftNode, Leaf(Comma, ", "), rightNode, Leaf(Identifier, "})"))
+		}
 		if t := e.getExprGoType(node); t != nil {
 			if b, ok := t.Underlying().(*types.Basic); ok && b.Info()&types.IsUntyped == 0 {
 				result = IRTree(CallExpression, KindExpr, Leaf(Identifier, "static_cast<"+getCppTypeName(t)+">("), result, Leaf(RightParen, ")"))
@@ -1721,7 +1727,7 @@ func (e *CppEmitter) PostVisitCompositeLit(node *ast.CompositeLit, indent int) {
 			typeName = exprToString(node.Type)
 		}
 		if typeName == "" {
-			typeName = "auto"
+			typeName = getCppTypeName(litType)
 		}
 		// Convert package.Type to package::Type for C++
 		typeName = strings.ReplaceAll(typeName, ".", "::")
@@ -2511,6 +2517,11 @@ func (e *CppEmitter) directSelfAppend(node *ast.AssignStmt) *ast.CallExpr {
 			// Conversions cannot rebind the destination. Still walk their
 			// arguments to detect nested function calls.
 			if call, ok := expr.(*ast.CallExpr); ok && !e.pkg.TypesInfo.Types[call.Fun].IsType() {
+				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+					if builtin, ok := e.pkg.TypesInfo.Uses[id].(*types.Builtin); ok && builtin.Name() == "len" {
+						return true
+					}
+				}
 				hasCall = true
 			}
 			return !hasCall

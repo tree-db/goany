@@ -196,7 +196,7 @@ func (e *RustEmitter) captureMapKey(sb *strings.Builder, ind string, idx *ast.In
 	return name + ".clone()"
 }
 
-func (e *RustEmitter) mapTemporary(at ast.Expr) string {
+func (e *RustEmitter) mapTemporary(at ast.Node) string {
 	scope := e.pkg.Types.Scope().Innermost(at.Pos())
 	for {
 		e.nestedMapCounter++

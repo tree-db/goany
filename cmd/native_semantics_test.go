@@ -219,8 +219,12 @@ func TestNativeCppSignedBitClear(t *testing.T) {
 import "fmt"
 
 const negative = -1 &^ 1
-
+type item struct{X int}
+func signal(n int) uint32 {fmt.Println(n);return uint32(n)}
 func main() {
+    items:=[]item{{X:7}}
+    fmt.Println(items[0].X)
+    fmt.Println(signal(7) &^ signal(2))
 	if negative < 0 {
 		fmt.Println(negative)
 	}
@@ -347,6 +351,7 @@ func TestNativeJavaScriptRejectsWideBitClear(t *testing.T) {
 		name, body, diagnostic string
 	}{
 		{"expression", "return x &^ y", "JavaScript &^ requires a fixed-width integer of 32 bits or fewer"},
+		{"complement", "return ^x", "JavaScript ^ requires a fixed-width integer of 32 bits or fewer"},
 		{"assignment", "x &^= y; return x", "JavaScript &^= requires a fixed-width integer of 32 bits or fewer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -436,7 +441,10 @@ func main() {
 	for _, b := range ordered {
 		fmt.Println(int(b))
 	}
-	named := []cipherByte{3}
+	lengths:=[]byte{3}
+    lengths=append(lengths,byte(len(lengths)))
+    fmt.Println(int(lengths[1]))
+    named := []cipherByte{3}
 	named = append(named, 0, 255)
 	for _, b := range named {
 		fmt.Println(int(b))
@@ -448,6 +456,7 @@ func main() {
 			for _, appendForm := range []string{
 				`other\s*=\s*goany_append_bytes\(\s*std::tuple\s*\{\s*std::forward_as_tuple\(`,
 				`dst\s*=\s*goany_append_bytes_in_place\(`,
+				`lengths\s*=\s*goany_append_bytes_in_place\(`,
 				`converted\s*=\s*goany_append_bytes_in_place\(`,
 			} {
 				if !regexp.MustCompile(appendForm).MatchString(generated) {
@@ -488,7 +497,9 @@ func index32() int {
 }
 
 func main() {
-	var neg float32 = -16777217
+	var d float64 = 16777217
+    fmt.Println(int((float32)(d)))
+    var neg float32 = -16777217
 	fmt.Println(int(neg))
 	var y0 float32 = 16777216
 	y0 += -16777217
@@ -734,7 +745,11 @@ import "fmt"
 type S struct{ Mask uint32 }
 
 func main() {
-	var max uint32 = 4294967295
+	m:=make(map[string][]uint32)
+    m["k"]=[]uint32{3}
+    m["k"][0]*=2
+    fmt.Println(m["k"][0])
+    var max uint32 = 4294967295
 	fmt.Println(max*max &^ 2)
 	var y uint32 = 1
 	y &^= max*max
@@ -894,7 +909,17 @@ func main() {
 func TestNativeRustWideShift(t *testing.T) {
 	const fixture = `package main
 import "fmt"
+func count(xs []int) uint64 { return uint64(len(xs)) }
 func main() {
+    xs:=[]int{1,2}
+    y:=uint64(1)
+    fmt.Println(y << count(xs))
+    __first_iter:=3
+    for i:=0;i<__first_iter;i++ {fmt.Println(i)}
+    for i:=(0);i<5;i++ {fmt.Println(i);i++}
+    __goany_index:=[]uint32{3}
+    (__goany_index)[0] &^= 1
+    fmt.Println(__goany_index[0])
 	var x uint32 = 7
 	n := 32
 	for i := x &^ (1 << n); i < 9; i++ { fmt.Println(i) }
