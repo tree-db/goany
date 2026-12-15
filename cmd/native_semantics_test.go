@@ -255,6 +255,23 @@ func TestNativeCppRejectsUnstableBitClear(t *testing.T) {
 	}
 }
 
+func TestNativeCppRejectsIndexedAppendCallback(t *testing.T) {
+	const fixture = `package main
+func main() {
+	rows := [][]byte{{7}}
+	update := func() byte { rows[0][0] = 9; return 2 }
+	copied := append(rows[0], update())
+	println(copied[0])
+}
+`
+	cli, source, out := nativeSemanticsCLI(t, fixture)
+	cmd := exec.Command(cli, "--source="+source, "--output="+out, "--backend=cpp")
+	got, err := cmd.CombinedOutput()
+	if err == nil || !regexp.MustCompile(`main\.go:5:[0-9]+: C\+\+ byte append to indexed destination`).Match(got) {
+		t.Fatalf("expected positioned diagnostic, got %v\n%s", err, got)
+	}
+}
+
 func TestNativeWideBitClear(t *testing.T) {
 	const fixture = `package main
 
@@ -339,6 +356,8 @@ func main() {
 	}
 	a := []byte{7}
 	update := func() byte { a[0] = 9; return 2 }
+	wide := append(a, (1<<40)>>40, 3)
+	fmt.Println(int(wide[1]))
 	copied := append(a, update())
 	fmt.Println(int(copied[0]))
 	fmt.Println(len(a))
@@ -525,6 +544,14 @@ func main() {
 	nums[1] = make(map[int]int)
 	nums[1][2] = 3
 	fmt.Println(nums[1][2])
+	flat := make(map[string]int)
+	flat["hit"] = 6
+	value, found := flat[key("hit")]
+	fmt.Println(value)
+	fmt.Println(found)
+	value, found = flat[key("miss")]
+	fmt.Println(value)
+	fmt.Println(found)
 }
 `
 	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
@@ -622,6 +649,8 @@ func TestNativeJSWideConstant(t *testing.T) {
 import "fmt"
 
 func main() {
+	var small uint8 = (1<<60 | 7) &^ (1<<60)
+	fmt.Println(int(small))
 	var n uint32 = 1
 	fmt.Println(n &^ ((1 << 32) - 1))
 	n &^= (1 << 32) - 1

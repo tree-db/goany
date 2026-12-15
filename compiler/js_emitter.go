@@ -763,6 +763,11 @@ func (e *JSEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 			unsupportedNativeOperator(e.pkg, node.OpPos, "JavaScript &^ requires a fixed-width integer of 32 bits or fewer")
 		}
 		if jsFixedWidthInteger(kind) {
+			// Fold before JS Number rounding loses low bits of wide operands.
+			if v, ok := exactInteger(e.pkg, node); ok {
+				e.fs.AddLeaf("("+v+")", KindExpr, nil)
+				return
+			}
 			if v, ok := exactInteger(e.pkg, node.X); ok {
 				left = v
 			}
