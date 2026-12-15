@@ -297,6 +297,8 @@ func TestNativeWideBitClear(t *testing.T) {
 import "fmt"
 
 func main() {
+	shifted := uint32(1) << 2
+	fmt.Println(^shifted)
 	var x uint64 = 0xffffffffffffffff
 	var lo uint64 = 1
 	var narrow uint8 = (1<<40 | 7) &^ (1<<40)
@@ -582,6 +584,8 @@ func key(s string) string {
 }
 
 func main() {
+	n := 5
+	for j := 0; j < n & 3 + 3 &^ 1; j++ { fmt.Println(j) }
 	const v = 7
 	counter := 0
 	inc := func() { counter++; fmt.Println(counter) }
@@ -663,6 +667,10 @@ func main() {
 	a := []uint32{7, 11}
 	i := 0
 	change := func() uint32 { i = 1; return 1 }
+	a[int(i)] &^= change()
+	fmt.Println(a[0])
+	fmt.Println(a[1])
+	i = 0
 	a[i+0] &^= change()
 	fmt.Println(a[0])
 	fmt.Println(a[1])

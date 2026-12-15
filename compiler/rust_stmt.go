@@ -770,7 +770,7 @@ func (e *RustEmitter) emitBitClearAssign(node *ast.AssignStmt, lhs, rhs IRNode, 
 			mask += "_"
 		}
 		first, second, pattern := lhs.Children[2], rhs, idx+", "+mask
-		if nativeDeferredIndex(index.Index) {
+		if nativeDeferredIndex(e.pkg, index.Index) {
 			// Read the variable after a callback may have changed it.
 			first, second, pattern = rhs, first, mask+", "+idx
 		}
@@ -1627,6 +1627,7 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 
 // exprToRustCode converts a simple AST expression to a Rust code string.
 func (e *RustEmitter) exprToRustCode(expr ast.Expr) string {
+	expr = ast.Unparen(expr)
 	if lit, ok := expr.(*ast.BasicLit); ok {
 		return lit.Value
 	}
@@ -1678,7 +1679,7 @@ func (e *RustEmitter) exprToRustCode(expr ast.Expr) string {
 				}
 				return fmt.Sprintf("((%s) & !(%s))", xCode, yCode)
 			}
-			return fmt.Sprintf("%s %s %s", xCode, bin.Op.String(), yCode)
+			return fmt.Sprintf("((%s) %s (%s))", xCode, bin.Op.String(), yCode)
 		}
 	}
 	return ""
