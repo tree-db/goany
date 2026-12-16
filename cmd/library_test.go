@@ -35,6 +35,19 @@ func TestLibrary(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", tool, ".").CombinedOutput(); err != nil {
 		t.Fatalf("CLI: %v %s", err, out)
 	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-exports", "F"}, "-exports and -bindings require -library"},
+		{[]string{"-bindings", "bindings.json"}, "-exports and -bindings require -library"},
+		{[]string{"-library-bytes"}, "-library-bytes requires -library"},
+	} {
+		out, err := exec.Command(tool, tc.args...).CombinedOutput()
+		if err == nil || strings.TrimSpace(string(out)) != tc.want {
+			t.Fatalf("%v: want %q, got %v %s", tc.args, tc.want, err, out)
+		}
+	}
 	write(t, "source/go.mod", "module example.org/lib\n\ngo 1.24\n")
 	// A Go package with assembler declarations needs a non-Go source file.
 	write(t, "source/external.s", "// external implementation supplied by the client\n")
@@ -68,6 +81,22 @@ func TestLibrary(t *testing.T) {
 			t.Fatalf("%v: expected %q got %v %s", args, want, err, output)
 		}
 	}
+	write(t, "source/source.go", `package selected
+func Prefix(key []byte) []byte { return key[:len(key)] }
+func Append(dst, key []byte) []byte { return append(dst, Prefix(key)...) }
+`)
+	generate(t, "rust", "Append,Prefix", "", "-library-bytes", "-check-sema")
+	if _, err := os.Stat(stem + ".rs"); !os.IsNotExist(err) {
+		t.Fatalf("byte check created a Rust artifact: %v", err)
+	}
+	write(t, "selected.rs", "prior output")
+	generate(t, "rust", "Append,Prefix", "requires -check-sema", "-library-bytes")
+	generate(t, "cpp", "Append,Prefix", "Rust backend", "-library-bytes", "-check-sema")
+	generate(t, "rust", "Append,Missing", "invalid", "-library-bytes", "-check-sema")
+	if contents, err := os.ReadFile(stem + ".rs"); err != nil || string(contents) != "prior output" {
+		t.Fatalf("byte selection changed existing output: %q, %v", contents, err)
+	}
+	write(t, "source/source.go", src)
 	generate(t, "cpp", "Strip", "", "-check-sema")
 	generate(t, "cpp", "Missing", "invalid")
 	generate(t, "cpp", "Strip,Strip", "duplicate")
