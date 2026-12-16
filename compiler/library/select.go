@@ -46,11 +46,15 @@ func Generate(o Options) error {
 		if o.Backend != "rust" || o.Bindings != "" {
 			return fmt.Errorf("-library-bytes requires the Rust backend without native bindings")
 		}
-		if !o.Check {
-			return fmt.Errorf("-library-bytes requires -check-sema until Rust emission is supported")
+		plan, err := checkByteLibrary(o.Dir, o.Exports)
+		if err != nil {
+			return err
 		}
-		_, err := checkByteLibrary(o.Dir, o.Exports)
-		return err
+		src, err := emitRustBytes(plan)
+		if err != nil || o.Check {
+			return err
+		}
+		return publishLibrary(o.Output+".rs", src)
 	}
 	pkg, err := loadLibraryPackage(o.Dir)
 	if err != nil {
@@ -106,9 +110,12 @@ func Generate(o Options) error {
 	if err != nil || o.Check {
 		return err
 	}
-	dest := o.Output + ext
+	return publishLibrary(o.Output+ext, src)
+}
+
+func publishLibrary(dest, src string) error {
 	dir := filepath.Dir(dest)
-	if err = os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".goany-*")

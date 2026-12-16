@@ -90,12 +90,122 @@ func Append(dst, key []byte) []byte { return append(dst, Prefix(key)...) }
 		t.Fatalf("byte check created a Rust artifact: %v", err)
 	}
 	write(t, "selected.rs", "prior output")
-	generate(t, "rust", "Append,Prefix", "requires -check-sema", "-library-bytes")
+	generate(t, "rust", "Append,Missing", "invalid", "-library-bytes")
 	generate(t, "cpp", "Append,Prefix", "Rust backend", "-library-bytes", "-check-sema")
 	generate(t, "rust", "Append,Missing", "invalid", "-library-bytes", "-check-sema")
 	if contents, err := os.ReadFile(stem + ".rs"); err != nil || string(contents) != "prior output" {
 		t.Fatalf("byte selection changed existing output: %q, %v", contents, err)
 	}
+	t.Run("bytes", func(t *testing.T) {
+		const body = `package selected
+import "errors"
+var Bad = errors.New("bad")
+var Other = errors.New("bad")
+func Prefix(key []byte) []byte {
+ if len(key)<2 { return key[:0] }
+ return key[:2]
+}
+func add(dst []byte,n int) []byte{return append(dst,byte(n))}
+func Reuse(dst, key []byte) ([]byte,int,error) {
+ if key==nil {return dst,len(dst),Bad}
+ if len(key)==0 {return dst,len(dst),Other}
+ dst=add(dst,len(dst))
+ dst=append(dst,Prefix(key)...)
+ return dst,len(dst),nil
+}
+func Rebind(a,b []byte) []byte { b=a; return a[:len(b)] }
+func Pop(dst []byte) []byte {
+ if len(dst)>0 { dst[0]++ }
+ return dst[:len(dst)-1]
+}
+func Expand(dst, src []byte) []byte {
+ for offset := 0; offset < len(src); {
+   if src[offset] != 42 {
+     dst=append(dst,src[offset])
+     offset++
+     continue
+   }
+   dst=append(dst,42)
+   offset+=2
+ }
+ return dst
+}
+`
+		write(t, "source/source.go", body)
+		generate(t, "rust", "Reuse,Prefix,Expand,Pop,Rebind", "", "-library-bytes")
+		first, err := os.ReadFile(stem + ".rs")
+		if err != nil || !bytes.Contains(first, []byte("forbid(unsafe_code)")) {
+			t.Fatalf("byte generation: %v %s", err, first)
+		}
+		generate(t, "rust", "Rebind,Pop,Expand,Prefix,Reuse", "", "-library-bytes")
+		if second, err := os.ReadFile(stem + ".rs"); err != nil || !bytes.Equal(first, second) {
+			t.Fatalf("unstable output: %v", err)
+		}
+		if _, err := exec.LookPath("rustc"); err != nil {
+			if os.Getenv("GOANY_NATIVE_REQUIRE_TOOLS") == "1" {
+				t.Fatal(err)
+			}
+			t.Skip(err)
+		}
+		write(t, "client.rs", `mod selected;
+use selected::*;
+fn main(){
+ let key=[4,5,6];
+ let result;
+ { let short=vec![0]; result=Rebind(Some(&key),Some(&short)); }
+ assert_eq!(result.unwrap().as_ptr(),key.as_ptr());
+ assert!(Prefix(None).is_none());
+ assert_eq!(Prefix(Some(&[])),Some(&[][..]));
+ assert_eq!(Prefix(Some(&key)).unwrap().as_ptr(),key.as_ptr());
+ let mut v=Vec::with_capacity(10);
+ v.push(8);
+ let ptr=v.as_ptr();
+ let (v,n,err)=Reuse(Some(v),None);
+ assert_eq!((n,err),(1,Some(GoError::Bad)));
+ let (v,n,err)=Reuse(v,Some(&[]));
+ assert_eq!((n,err),(1,Some(GoError::Other)));
+ let (v,n,err)=Reuse(v,Some(&key));
+ assert_eq!((n,err),(4,None));
+ let v=v.unwrap();
+ assert_eq!(v.as_ptr(),ptr);
+ assert_eq!(v,[8,1,4,5]);
+ assert_eq!(Reuse(None,Some(&key)),(Some(vec![0,4,5]),3,None));
+ assert!(std::panic::catch_unwind(||Pop(None)).is_err());
+ assert!(std::panic::catch_unwind(||Pop(Some(Vec::with_capacity(12)))).is_err());
+ assert_eq!(Pop(Some(vec![1])),Some(vec![]));
+ let mut buf=Vec::with_capacity(12);
+ buf.extend_from_slice(&[7,8,9]);
+ let ptr=buf.as_ptr();
+ let shorter=Pop(Some(buf)).unwrap();
+ assert_eq!(shorter,[8,8]);
+ assert_eq!(shorter.as_ptr(),ptr);
+ assert_eq!(shorter.capacity(),12);
+ assert_eq!(Expand(None,None),None);
+ assert_eq!(Expand(None,Some(&[3,42,0,9,42])),Some(vec![3,42,9,42]));
+}
+`)
+		run(t, "rustc", "--edition=2021", "client.rs", "-o", "check")
+		run(t, "./check")
+		write(t, "escape.rs", `mod selected;
+fn escape()->&'static [u8]{let key=vec![1,2,3];selected::Prefix(Some(&key)).unwrap()}`)
+		cmd := exec.Command("rustc", "--edition=2021", "--crate-type", "lib", "escape.rs")
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("E0515")) {
+			t.Fatalf("borrow was not lifetime bound: %s", out)
+		}
+		write(t, "source/source.go", strings.Replace(body, "dst=append(dst,42)", "dst=append(dst,43)", 1))
+		generate(t, "rust", "Expand", "", "-library-bytes")
+		write(t, "edited.rs", `mod selected;
+fn main(){assert_eq!(selected::Expand(None,Some(&[3,42,0,9,42])),Some(vec![3,43,9,43]));}`)
+		run(t, "rustc", "--edition=2021", "edited.rs", "-o", "edited")
+		run(t, "./edited")
+		write(t, "source/source.go", strings.Replace(body, "append(dst,src[offset])", "append(dst,src[offset]+1)", 1))
+		generate(t, "rust", "Expand", "", "-library-bytes")
+		write(t, "changed.rs", `mod selected;
+fn main(){assert_eq!(selected::Expand(None,Some(&[3,42,0,9,42])),Some(vec![4,42,10,42]));}`)
+		run(t, "rustc", "--edition=2021", "changed.rs", "-o", "changed")
+		run(t, "./changed")
+	})
 	write(t, "source/source.go", src)
 	generate(t, "cpp", "Strip", "", "-check-sema")
 	generate(t, "cpp", "Missing", "invalid")
