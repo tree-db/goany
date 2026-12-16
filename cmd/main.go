@@ -42,19 +42,20 @@ func main() {
 	flag.BoolVar(&optimizeMemLayout, "optimize-mem-layout", false, "Enable automatic AoS-to-SoA memory layout optimization for pool structs")
 	flag.BoolVar(&checkSema, "check-sema", false, "Check syntax and semantics only, no transpilation")
 	libMode := flag.Bool("library", false, "Generate a standalone native library")
+	libraryBytes := flag.Bool("library-bytes", false, "Check the Rust byte-library subset")
 	exports := flag.String("exports", "", "Comma-separated exported Go functions")
 	bindings := flag.String("bindings", "", "JSON native bindings for library mode")
 	flag.Parse()
 	if *libMode {
-		err := library.Generate(library.Options{Dir: sourceDir, Exports: *exports, Backend: backend, Output: output, Check: checkSema, Bindings: *bindings})
+		err := library.Generate(library.Options{Dir: sourceDir, Exports: *exports, Backend: backend, Output: output, Check: checkSema, Bytes: *libraryBytes, Bindings: *bindings})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
-	if *exports != "" || *bindings != "" {
-		fmt.Fprintln(os.Stderr, "-exports and -bindings require -library")
+	if *exports != "" || *bindings != "" || *libraryBytes {
+		fmt.Fprintln(os.Stderr, "-exports, -bindings and -library-bytes require -library")
 		os.Exit(1)
 	}
 	if sourceDir == "" {

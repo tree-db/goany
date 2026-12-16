@@ -68,6 +68,22 @@ func TestLibrary(t *testing.T) {
 			t.Fatalf("%v: expected %q got %v %s", args, want, err, output)
 		}
 	}
+	write(t, "source/source.go", `package selected
+func Prefix(key []byte) []byte { return key[:len(key)] }
+func Append(dst, key []byte) []byte { return append(dst, Prefix(key)...) }
+`)
+	generate(t, "rust", "Append,Prefix", "", "-library-bytes", "-check-sema")
+	if _, err := os.Stat(stem + ".rs"); !os.IsNotExist(err) {
+		t.Fatalf("byte check created a Rust artifact: %v", err)
+	}
+	write(t, "selected.rs", "prior output")
+	generate(t, "rust", "Append,Prefix", "requires -check-sema", "-library-bytes")
+	generate(t, "cpp", "Append,Prefix", "Rust backend", "-library-bytes", "-check-sema")
+	generate(t, "rust", "Append,Missing", "invalid", "-library-bytes", "-check-sema")
+	if contents, err := os.ReadFile(stem + ".rs"); err != nil || string(contents) != "prior output" {
+		t.Fatalf("byte selection changed existing output: %q, %v", contents, err)
+	}
+	write(t, "source/source.go", src)
 	generate(t, "cpp", "Strip", "", "-check-sema")
 	generate(t, "cpp", "Missing", "invalid")
 	generate(t, "cpp", "Strip,Strip", "duplicate")

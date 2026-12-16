@@ -18,7 +18,7 @@ import (
 
 type Options struct {
 	Dir, Exports, Backend, Output, Bindings string
-	Check                                   bool
+	Check, Bytes                            bool
 }
 
 type program struct {
@@ -42,19 +42,19 @@ func Generate(o Options) error {
 	if !o.Check && (o.Output == "" || filepath.Base(o.Output) == ".") {
 		return fmt.Errorf("library requires -output stem")
 	}
-	pkgs, err := packages.Load(&packages.Config{Dir: o.Dir, Mode: packages.LoadSyntax, BuildFlags: []string{"-mod=readonly"}}, ".")
-	if err != nil {
+	if o.Bytes {
+		if o.Backend != "rust" || o.Bindings != "" {
+			return fmt.Errorf("-library-bytes requires the Rust backend without native bindings")
+		}
+		if !o.Check {
+			return fmt.Errorf("-library-bytes requires -check-sema until Rust emission is supported")
+		}
+		_, err := checkByteLibrary(o.Dir, o.Exports)
 		return err
 	}
-	if len(pkgs) != 1 {
-		return fmt.Errorf("expected one package in %q", o.Dir)
-	}
-	pkg := pkgs[0]
-	if len(pkg.Errors) > 0 {
-		return fmt.Errorf("load selected package: %s", pkg.Errors[0])
-	}
-	if pkg.IllTyped || pkg.Types == nil {
-		return fmt.Errorf("ill-typed package %s", pkg.PkgPath)
+	pkg, err := loadLibraryPackage(o.Dir)
+	if err != nil {
+		return err
 	}
 	p := &program{pkg: pkg, functions: make(map[*types.Func]*ast.FuncDecl), roots: make(map[*types.Func]bool), seen: make(map[*types.Func]bool), structs: make(map[string]*types.Struct), bound: make(map[*types.Func]string)}
 	for _, file := range pkg.Syntax {
@@ -124,6 +124,24 @@ func Generate(o Options) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), dest)
+}
+
+func loadLibraryPackage(dir string) (*packages.Package, error) {
+	pkgs, err := packages.Load(&packages.Config{Dir: dir, Mode: packages.LoadSyntax, BuildFlags: []string{"-mod=readonly"}}, ".")
+	if err != nil {
+		return nil, err
+	}
+	if len(pkgs) != 1 {
+		return nil, fmt.Errorf("expected one package in %q", dir)
+	}
+	pkg := pkgs[0]
+	if len(pkg.Errors) > 0 {
+		return nil, fmt.Errorf("load selected package: %s", pkg.Errors[0])
+	}
+	if pkg.IllTyped || pkg.Types == nil {
+		return nil, fmt.Errorf("ill-typed package %s", pkg.PkgPath)
+	}
+	return pkg, nil
 }
 
 func (p *program) at(n ast.Node, format string, args ...any) error {
