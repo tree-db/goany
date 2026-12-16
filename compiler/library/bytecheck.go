@@ -31,8 +31,9 @@ type byteFunction struct {
 	Destination int // Positional slice input transferred to and from the function, or -1.
 	Result      byteResult
 	Owned       map[*types.Var]bool
-	Capacity    map[int]bool // Inputs whose original capacity the body observes.
-	Clipped     map[int]bool // Borrowed inputs requiring capacity equal to length.
+	NilOnly     map[*types.Var]bool // Writable locals with no possible backing storage.
+	Capacity    map[int]bool        // Inputs whose original capacity the body observes.
+	Clipped     map[int]bool        // Borrowed inputs requiring capacity equal to length.
 }
 
 type byteResult struct {

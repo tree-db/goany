@@ -59,18 +59,67 @@ make -C compiler/astyle -f Makefile.cgo
 GOANY_NATIVE_REQUIRE_TOOLS=1 go test ./cmd -run TestLibrary -count=1
 ```
 
-## Check a Rust byte selection
+## Generate a Rust byte library
 
-Use `-library-bytes` with `-library -backend rust -check-sema`. This option
-checks the selected functions and their direct callees. It requires no output
-stem. The library API exposes the equivalent `Options.Bytes` and
-`Options.Check` settings.
+Use `-library-bytes` with `-library -backend rust` to generate a safe Rust
+module for a 64-bit target. The library API exposes the same mode through
+`Options.Bytes`. Add `-check-sema` or set `Options.Check` to validate the
+selection and lowering without writing files. No bindings are supported
+in this mode.
+
+Run the example in a fresh output directory with `goany` on PATH.
+Set `TREEDB_REPO` to the absolute path of a TreeDB checkout containing
+the pinned commit. Extract just the input files into this directory.
 
 ```sh
-goany -library -backend rust -library-bytes -check-sema \
-  -source ./internal/mvcckey \
-  -exports EncodedLen,Append,VersionPrefix
+git -C "$TREEDB_REPO" archive b31ad87feee15486df440552b6cf60a43eb956c3 \
+  go.mod go.sum internal/mvcckey/codec.go | tar -x
+mkdir -p gen
+goany -library -backend rust -library-bytes -output gen/keys \
+  -source ./internal/mvcckey -exports EncodedLen,Append,VersionPrefix
+rustc --edition=2021 --crate-type lib gen/keys.rs -o libkeys.rlib
 ```
+
+An example client linked with `--extern keys=libkeys.rlib` can reuse its
+destination even on an error. Each Go result has its own tuple position.
+
+```rust
+let dst = Some(Vec::with_capacity(128));
+let (dst, err) = keys::Append(dst, Some(b"example"), 7);
+assert_eq!(err, None);
+let (prefix, ok) = keys::VersionPrefix(dst.as_deref());
+assert!(ok && prefix.is_some());
+let (dst, err) = keys::Append(dst, Some(b"example"), 0);
+assert_eq!(err, Some(keys::GoError::ErrZeroTimestamp));
+assert!(dst.is_some());
+```
+
+Go nil slices become `None`. Non-nil empty slices remain `Some`. A borrowed
+input becomes `Option<&[u8]>` and a returned prefix cannot outlive the
+input. A destination moves in and out as `Option<Vec<u8>>`. Use disjoint
+storage for simultaneous input and output. An overlapping caller must
+copy the input first. Error results use `Option<GoError>`, with a distinct
+variant per sentinel, even when messages coincide. The MVCC variants are
+`ErrKeyTooLarge`, `ErrMalformedKey`, `ErrWrongNamespace` and `ErrZeroTimestamp`.
+
+Direct self-append updates the existing vector after evaluating the input.
+An empty append preserves nil. Use `copy` as a standalone statement.
+A nested copy can mutate a destination still borrowed by an earlier
+operand. Split a computed ownership transfer and any computed field
+that follows it into separate statements to preserve evaluation order.
+
+Index loops preserve each iteration, including marker handling, bounds
+checks and edits to the appended value.
+
+The Rust emitter recognizes a byte range that appends the input byte
+unchanged except for inserting one constant after a constant marker.
+It checks the range variable, both writes, the shared destination and
+the exact branch and continue structure. When the vector has room for
+twice the input length, it initializes that spare region, writes a pair
+at each step, advances by one or two positions and truncates the unused
+tail. This trades extra stores for fewer unpredictable branches. It
+never grows the vector on this path. Tighter capacities use the original
+push and extend sequence. Empty input leaves a nil destination nil.
 
 The byte subset uses 64-bit Go `int`, bool, fixed-width unsigned integers
 and byte slices, with up to four results. It supports local byte arrays,

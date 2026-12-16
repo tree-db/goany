@@ -42,7 +42,7 @@ func main() {
 	flag.BoolVar(&optimizeMemLayout, "optimize-mem-layout", false, "Enable automatic AoS-to-SoA memory layout optimization for pool structs")
 	flag.BoolVar(&checkSema, "check-sema", false, "Check syntax and semantics only, no transpilation")
 	libMode := flag.Bool("library", false, "Generate a standalone native library")
-	libraryBytes := flag.Bool("library-bytes", false, "Check the Rust byte-library subset")
+	libraryBytes := flag.Bool("library-bytes", false, "Select the Rust byte-library subset")
 	exports := flag.String("exports", "", "Comma-separated exported Go functions")
 	bindings := flag.String("bindings", "", "JSON native bindings for library mode")
 	flag.Parse()

@@ -96,11 +96,17 @@ func (c *byteChecker) ownership() error {
 	if returned != nil && len(result.fresh) != 0 {
 		owned[returned] = true
 	}
+	c.fn.NilOnly = make(map[*types.Var]bool)
 	for _, w := range c.writes {
 		o := c.origins(value(w))
 		if id, ok := ast.Unparen(w).(*ast.Ident); ok && len(o.vars) == 0 {
 			if v, ok := c.info.ObjectOf(id).(*types.Var); ok && c.local(v) && byteSlice(v.Type()) {
 				owned[v] = true // Zero-value or locally allocated storage.
+				// copy and element writes cannot give a nil slice storage.
+				// origins follows all assignments, including later ones.
+				if len(o.fresh) == 0 {
+					c.fn.NilOnly[v] = true
+				}
 			}
 		}
 		for v := range o.vars {
