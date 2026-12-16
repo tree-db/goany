@@ -363,6 +363,13 @@ func (e *rustBytes) assign(lhs, rhs []ast.Expr) {
 		names = append(names, tmp)
 		v, _ := e.info.ObjectOf(id).(*types.Var)
 		if len(rhs) == len(lhs) {
+			// A blank binding provides no Rust type context for None. A
+			// literal nil has no effects, so preserve just its tuple slot.
+			// Other discarded initializers must still run (and may panic).
+			if id.Name == "_" && e.info.Types[rhs[i]].IsNil() {
+				values = append(values, "()")
+				continue
+			}
 			if e.fn.Owned[v] {
 				if owner >= 0 {
 					e.reject(x, "multiple simultaneous byte transfers")

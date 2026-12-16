@@ -95,6 +95,10 @@ func TestByteExpressionTypes(t *testing.T) {
 		t.Skip(err)
 	}
 	for _, tc := range []struct{ name, source, check string }{
+		{"blank slice", `func F(x int) int { var _ []byte = nil; return x }`, `assert_eq!(F(3),3);`},
+		{"blank error", `func F(x int) int { var _ error = (nil); return x }`, `assert_eq!(F(4),4);`},
+		{"blank tuple", `func F(src []byte) int { var _, a, _ []byte = nil, src, nil; return len(a) }`, `assert_eq!(F(Some(&[3,4])),2);`},
+		{"blank side effect", `func F(i int) int { var _, _ byte = [1]byte{42}[i], 7; return i }`, `assert!(std::panic::catch_unwind(|| F(1)).is_err());`},
 		{"complement", `func F(i int) int { return int(^[2]byte{1}[i]) }`, `assert_eq!(F(0),254); assert_eq!(F(1),255);`},
 		{"wrap", `func F(i int) int { return int([1]byte{255}[i]+[1]byte{2}[i]) }`, `assert_eq!(F(0),1);`},
 		{"nil", `func F(src []byte) []byte { var dst []byte; copy(dst,src); return dst }`, `assert_eq!(F(Some(&[42])),None); assert_eq!(F(None),None);`},

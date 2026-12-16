@@ -67,7 +67,14 @@ module for a 64-bit target. The library API exposes the same mode through
 selection and lowering without writing files. No bindings are supported
 in this mode.
 
+Run the example in a fresh output directory with `goany` on PATH.
+Set `TREEDB_REPO` to the absolute path of a TreeDB checkout containing
+the pinned commit. Extract just the input files into this directory.
+
 ```sh
+git -C "$TREEDB_REPO" archive b31ad87feee15486df440552b6cf60a43eb956c3 \
+  go.mod go.sum internal/mvcckey/codec.go | tar -x
+mkdir -p gen
 goany -library -backend rust -library-bytes -output gen/keys \
   -source ./internal/mvcckey -exports EncodedLen,Append,VersionPrefix
 rustc --edition=2021 --crate-type lib gen/keys.rs -o libkeys.rlib
