@@ -120,6 +120,8 @@ func TestByteCheckRejects(t *testing.T) {
 		{"overlap", `func F(dst []byte) []byte { return append(dst,dst[:]...) }`, "may overlap"},
 		{"overlap through helper", `func view(s []byte) []byte { return s[:] };func F(dst []byte) []byte { return append(dst,view(dst)...) }`, "may overlap"},
 		{"transfer before read", `func touch(s []byte)[]byte{return append(s,9)};func size(s []byte)int{return len(s)};func F(s []byte)([]byte,int){var n int;s,n=touch(s),size(s);return s,n}`, "another value"},
+		{"transfer before alias read", `func grow(s []byte)[]byte{s=append(s,1);s[0]=9;return s};func read(s []byte)byte{return s[0]};func F(s []byte)([]byte,byte){s=append(s,0);return grow(s),read(s)}`, "another value"},
+		{"transfer twice", `func F(s []byte)[]byte{s,s=append(s,1),append(s,2);return s}`, "another value"},
 		{"transfer after read", `func F(s []byte)(int,[]byte){return len(s),append(s,9)}`, "another value"},
 		{"transfer in return", `func F(s []byte)([]byte,int){return append(s,9),len(s)}`, "another value"},
 		{"non-UTF8 panic", `func F()int{panic("\xff")}`, "UTF-8"},
