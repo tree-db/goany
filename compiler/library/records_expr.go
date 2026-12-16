@@ -316,7 +316,7 @@ func (f *recordFunction) call(call *ast.CallExpr, statement bool) string {
 	if width, write := f.endian(fn, callee); width != 0 {
 		return f.endianCall(call, width, write, statement)
 	}
-	if fn.Pkg() != f.pkg.Types || f.decls[fn] == nil {
+	if fn.Pkg() != f.pkg.Types || f.functions[fn] == nil {
 		return f.fail(call.Pos(), "unsupported external record call %s", fn.FullName())
 	}
 	sig := fn.Type().(*types.Signature)

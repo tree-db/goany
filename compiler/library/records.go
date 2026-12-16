@@ -7,48 +7,30 @@ import (
 	"go/types"
 	"sort"
 	"strings"
-
-	"golang.org/x/tools/go/packages"
 )
 
 // recordLibrary lowers a closed, typed selection. Nonselected functions and
 // package startup code have no Rust counterpart. Reachable global reads or
 // writes are rejected, with the single layout-proof exception in records_layout.
 type recordLibrary struct {
-	pkg      *packages.Package
-	decls    map[*types.Func]*ast.FuncDecl
+	*program
 	selected map[*types.Func]bool
-	roots    map[*types.Func]string
 	declared map[string]string
 	skipped  map[*ast.IfStmt]bool
 	err      error
 }
 
-func generateRecords(dir, exports string) (string, error) {
-	pkg, err := loadLibraryPackage(dir)
-	if err != nil {
-		return "", err
-	}
-	r := &recordLibrary{
-		pkg: pkg, decls: make(map[*types.Func]*ast.FuncDecl),
-		selected: make(map[*types.Func]bool), roots: make(map[*types.Func]string),
-		declared: make(map[string]string), skipped: make(map[*ast.IfStmt]bool),
-	}
-	for _, file := range pkg.Syntax {
-		for _, d := range file.Decls {
-			if f, ok := d.(*ast.FuncDecl); ok {
-				r.decls[r.pkg.TypesInfo.Defs[f.Name].(*types.Func)] = f
-			}
-		}
-	}
-	names := strings.Split(exports, ",")
+func (p *program) emitRecords() (string, error) {
+	r := &recordLibrary{program: p, selected: make(map[*types.Func]bool),
+		declared: make(map[string]string), skipped: make(map[*ast.IfStmt]bool)}
+	names := strings.Split(p.recordExports, ",")
 	sort.Strings(names)
 	for _, name := range names {
 		fn, receiver := r.lookup(name)
-		if fn == nil || !fn.Exported() || r.roots[fn] != "" {
+		if fn == nil || !fn.Exported() || r.roots[fn] {
 			return "", fmt.Errorf("invalid or duplicate record export %q", name)
 		}
-		r.roots[fn] = name
+		r.roots[fn] = true
 		if receiver != nil {
 			r.valueType(receiver)
 		}
@@ -223,7 +205,7 @@ func (r *recordLibrary) name(fn *types.Func) string {
 	if !safeName(name) || name == "Trap" {
 		return r.fail(fn.Pos(), "unsupported Rust record function name %s", name)
 	}
-	if fn.Type().(*types.Signature).Recv() == nil && r.roots[fn] == "" {
+	if fn.Type().(*types.Signature).Recv() == nil && !r.roots[fn] {
 		return "goany_fn_" + name
 	}
 	return name
@@ -238,7 +220,7 @@ type recordFunction struct {
 }
 
 func (r *recordLibrary) function(out *strings.Builder, fn *types.Func) {
-	d := r.decls[fn]
+	d := r.functions[fn]
 	if d == nil || d.Body == nil {
 		r.fail(fn.Pos(), "unsupported external or bodyless record callee %s", fn.FullName())
 		return
@@ -302,7 +284,7 @@ func (r *recordLibrary) function(out *strings.Builder, fn *types.Func) {
 		params = append(params, "mut "+f.local(param)+": "+t)
 	}
 	visibility := ""
-	if r.roots[fn] != "" {
+	if r.roots[fn] {
 		visibility = "pub "
 	}
 	fmt.Fprintf(out, "%s#[inline]\n%s%sfn %s(%s) -> %s ", pad, pad, visibility, r.name(fn), strings.Join(params, ", "), ret)

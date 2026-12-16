@@ -22,6 +22,10 @@ type renderer struct {
 }
 
 func (p *program) emit(backend string) (string, string, error) {
+	if p.recordExports != "" {
+		src, err := p.emitRecords()
+		return src, ".rs", err
+	}
 	r := &renderer{program: p, rust: backend == "rust", ids: make(map[*types.Var]string)}
 	var decl, code, out strings.Builder
 	ext := ".hpp"
