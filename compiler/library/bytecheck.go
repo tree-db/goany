@@ -8,6 +8,7 @@ import (
 	"go/types"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -624,6 +625,11 @@ func (c *byteChecker) values(exprs []ast.Expr, arity int) ([]byteValue, error) {
 	if len(values) != arity {
 		return nil, c.at(c.fn.Decl, "unsupported byte return or assignment arity")
 	}
+	if len(exprs) > 1 {
+		if err := c.checkTransfers(exprs); err != nil {
+			return nil, err
+		}
+	}
 	return values, nil
 }
 
@@ -918,6 +924,9 @@ func (c *byteChecker) call(call *ast.CallExpr) error {
 		if len(args) == 1 {
 			v := c.info.Types[args[0]].Value
 			if v != nil && v.Kind() == constant.String {
+				if !utf8.ValidString(constant.StringVal(v)) {
+					return c.at(args[0], "panic message must be UTF-8")
+				}
 				c.Calls[call] = byteCall{Op: op}
 				return nil
 			}

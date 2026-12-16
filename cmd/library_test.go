@@ -35,6 +35,19 @@ func TestLibrary(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", tool, ".").CombinedOutput(); err != nil {
 		t.Fatalf("CLI: %v %s", err, out)
 	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-exports", "F"}, "-exports and -bindings require -library"},
+		{[]string{"-bindings", "bindings.json"}, "-exports and -bindings require -library"},
+		{[]string{"-library-bytes"}, "-library-bytes requires -library"},
+	} {
+		out, err := exec.Command(tool, tc.args...).CombinedOutput()
+		if err == nil || strings.TrimSpace(string(out)) != tc.want {
+			t.Fatalf("%v: want %q, got %v %s", tc.args, tc.want, err, out)
+		}
+	}
 	write(t, "source/go.mod", "module example.org/lib\n\ngo 1.24\n")
 	// A Go package with assembler declarations needs a non-Go source file.
 	write(t, "source/external.s", "// external implementation supplied by the client\n")

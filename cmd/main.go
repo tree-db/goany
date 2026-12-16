@@ -54,8 +54,12 @@ func main() {
 		}
 		return
 	}
-	if *exports != "" || *bindings != "" || *libraryBytes {
-		fmt.Fprintln(os.Stderr, "-exports, -bindings and -library-bytes require -library")
+	if *libraryBytes {
+		fmt.Fprintln(os.Stderr, "-library-bytes requires -library")
+		os.Exit(1)
+	}
+	if *exports != "" || *bindings != "" {
+		fmt.Fprintln(os.Stderr, "-exports and -bindings require -library")
 		os.Exit(1)
 	}
 	if sourceDir == "" {

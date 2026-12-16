@@ -204,6 +204,55 @@ func (c *byteChecker) consumesOwner(e *ast.CallExpr) bool {
 	return ok && (call.Op == byteAppend || call.Op == byteMake || call.Op == byteDirect && call.Callee.Result.Owned)
 }
 
+// A call can move its destination before another value in the same
+// assignment or return reads it. Compare typed objects across the entire
+// list, including nested expressions. A bare owner can instead be moved
+// after the scalar fields have been evaluated.
+func (c *byteChecker) checkTransfers(exprs []ast.Expr) error {
+	for i, expr := range exprs {
+		call, ok := ast.Unparen(expr).(*ast.CallExpr)
+		if !ok || !c.consumesOwner(call) {
+			continue
+		}
+		dst := c.destination(call)
+		if dst < 0 {
+			continue
+		}
+		id, ok := ast.Unparen(call.Args[dst]).(*ast.Ident)
+		if !ok || c.isNil(id) {
+			continue
+		}
+		owner := c.info.Uses[id]
+		for j, sibling := range exprs {
+			if i == j {
+				continue
+			}
+			var read *ast.Ident
+			ast.Inspect(sibling, func(node ast.Node) bool {
+				if use, ok := node.(*ast.Ident); ok && c.info.Uses[use] == owner {
+					read = use
+				}
+				return read == nil
+			})
+			if read != nil {
+				return c.at(read, "another value reads transferred byte owner %s", id.Name)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *byteChecker) destination(e *ast.CallExpr) int {
+	call := c.Calls[e]
+	switch call.Op {
+	case byteAppend:
+		return 0
+	case byteDirect:
+		return call.Callee.Destination
+	}
+	return -1
+}
+
 func (c *byteChecker) ownedRoot(v byteValue) (*types.Var, error) {
 	switch e := ast.Unparen(v.expr).(type) {
 	case *ast.Ident:
@@ -223,14 +272,7 @@ func (c *byteChecker) ownedRoot(v byteValue) (*types.Var, error) {
 	case *ast.CallExpr:
 		if c.consumesOwner(e) {
 			c.ownedCalls[e] = true
-			call := c.Calls[e]
-			i := -1
-			switch call.Op {
-			case byteAppend:
-				i = 0
-			case byteDirect:
-				i = call.Callee.Destination
-			}
+			i := c.destination(e)
 			if i < 0 {
 				return nil, nil
 			}
