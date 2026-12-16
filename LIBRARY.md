@@ -104,6 +104,16 @@ that follows it into separate statements to preserve evaluation order.
 Index loops preserve each iteration, including marker handling, bounds
 checks and edits to the appended value.
 
+The Rust emitter recognizes a byte range that appends the input byte
+unchanged except for inserting one constant after a constant marker.
+It checks the range variable, both writes, the shared destination and
+the exact branch and continue structure. When the vector has room for
+twice the input length, it initializes that spare region, writes a pair
+at each step, advances by one or two positions and truncates the unused
+tail. This trades extra stores for fewer unpredictable branches. It
+never grows the vector on this path. Tighter capacities use the original
+push and extend sequence. Empty input leaves a nil destination nil.
+
 The byte subset uses 64-bit Go `int`, bool, fixed-width unsigned integers
 and byte slices, with up to four results. It supports local byte arrays,
 direct calls, conditionals, integer switches, byte ranges and index loops.

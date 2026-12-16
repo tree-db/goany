@@ -184,8 +184,8 @@ fn main(){
  assert_eq!(Expand(None,Some(&[3,42,0,9,42])),Some(vec![3,42,9,42]));
 }
 `)
-		run(t, "rustc", "--edition=2021", "client.rs", "-o", "check")
-		run(t, "./check")
+		run(t, "rustc", "--edition=2021", "client.rs", "-o", "check.exe")
+		run(t, filepath.Join(dir, "check.exe"))
 		write(t, "escape.rs", `mod selected;
 fn escape()->&'static [u8]{let key=vec![1,2,3];selected::Prefix(Some(&key)).unwrap()}`)
 		cmd := exec.Command("rustc", "--edition=2021", "--crate-type", "lib", "escape.rs")
@@ -197,14 +197,14 @@ fn escape()->&'static [u8]{let key=vec![1,2,3];selected::Prefix(Some(&key)).unwr
 		generate(t, "rust", "Expand", "", "-library-bytes")
 		write(t, "edited.rs", `mod selected;
 fn main(){assert_eq!(selected::Expand(None,Some(&[3,42,0,9,42])),Some(vec![3,43,9,43]));}`)
-		run(t, "rustc", "--edition=2021", "edited.rs", "-o", "edited")
-		run(t, "./edited")
+		run(t, "rustc", "--edition=2021", "edited.rs", "-o", "edited.exe")
+		run(t, filepath.Join(dir, "edited.exe"))
 		write(t, "source/source.go", strings.Replace(body, "append(dst,src[offset])", "append(dst,src[offset]+1)", 1))
 		generate(t, "rust", "Expand", "", "-library-bytes")
 		write(t, "changed.rs", `mod selected;
 fn main(){assert_eq!(selected::Expand(None,Some(&[3,42,0,9,42])),Some(vec![4,42,10,42]));}`)
-		run(t, "rustc", "--edition=2021", "changed.rs", "-o", "changed")
-		run(t, "./changed")
+		run(t, "rustc", "--edition=2021", "changed.rs", "-o", "changed.exe")
+		run(t, filepath.Join(dir, "changed.exe"))
 	})
 	write(t, "source/source.go", src)
 	generate(t, "cpp", "Strip", "", "-check-sema")

@@ -234,6 +234,9 @@ func (e *rustBytes) stmt(s ast.Stmt) {
 		e.line("}}")
 		e.post = prev
 	case *ast.RangeStmt:
+		if e.escapeRange(s) {
+			return
+		}
 		prev := e.post
 		e.post = nil
 		e.line("for (idx, &item) in (%s).iter().enumerate() {", e.view(s.X))
