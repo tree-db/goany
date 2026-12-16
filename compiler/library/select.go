@@ -18,17 +18,18 @@ import (
 
 type Options struct {
 	Dir, Exports, Backend, Output, Bindings string
-	Check, Bytes                            bool
+	Check, Bytes, Records                   bool
 }
 
 type program struct {
-	pkg       *packages.Package
-	functions map[*types.Func]*ast.FuncDecl
-	roots     map[*types.Func]bool
-	order     []*types.Func
-	seen      map[*types.Func]bool
-	structs   map[string]*types.Struct
-	bound     map[*types.Func]string
+	recordExports string
+	pkg           *packages.Package
+	functions     map[*types.Func]*ast.FuncDecl
+	roots         map[*types.Func]bool
+	order         []*types.Func
+	seen          map[*types.Func]bool
+	structs       map[string]*types.Struct
+	bound         map[*types.Func]string
 }
 
 // Generate validates the complete selection before publishing a single artifact.
@@ -41,6 +42,9 @@ func Generate(o Options) error {
 	}
 	if !o.Check && (o.Output == "" || filepath.Base(o.Output) == ".") {
 		return fmt.Errorf("library requires -output stem")
+	}
+	if o.Records && (o.Backend != "rust" || o.Bytes || o.Bindings != "") {
+		return fmt.Errorf("-library-records requires the Rust backend without byte mode or native bindings")
 	}
 	if o.Bytes {
 		if o.Backend != "rust" || o.Bindings != "" {
@@ -62,13 +66,13 @@ func Generate(o Options) error {
 	}
 	p := &program{pkg: pkg, functions: make(map[*types.Func]*ast.FuncDecl), roots: make(map[*types.Func]bool), seen: make(map[*types.Func]bool), structs: make(map[string]*types.Struct), bound: make(map[*types.Func]string)}
 	for _, file := range pkg.Syntax {
-		for _, imp := range file.Imports {
-			// Unknown package initialization cannot safely be discarded.
+		if !o.Records && len(file.Imports) > 0 {
+			imp := file.Imports[0]
 			return p.at(imp, "library input must be self-contained (import %s)", imp.Path.Value)
 		}
 		for _, d := range file.Decls {
 			if f, ok := d.(*ast.FuncDecl); ok {
-				if f.Recv == nil && f.Name.Name == "init" {
+				if !o.Records && f.Recv == nil && f.Name.Name == "init" {
 					return p.at(f, "package initialization is unsupported")
 				}
 				if fn, ok := pkg.TypesInfo.Defs[f.Name].(*types.Func); ok {
@@ -77,6 +81,22 @@ func Generate(o Options) error {
 			}
 		}
 	}
+	if o.Records {
+		// The record renderer checks reachable package state and imports
+		// during lowering, including in check-only mode.
+		p.recordExports = o.Exports
+	} else if err := p.selectValues(o); err != nil {
+		return err
+	}
+	src, ext, err := p.emit(o.Backend)
+	if err != nil || o.Check {
+		return err
+	}
+	return publishLibrary(o.Output+ext, src)
+}
+
+func (p *program) selectValues(o Options) error {
+	pkg := p.pkg
 	for _, init := range pkg.TypesInfo.InitOrder {
 		if pkg.TypesInfo.Types[init.Rhs].Value == nil {
 			return p.at(init.Rhs, "nonconstant package initializer")
@@ -106,11 +126,7 @@ func Generate(o Options) error {
 			return fmt.Errorf("unused binding %q", f.Name())
 		}
 	}
-	src, ext, err := p.emit(o.Backend)
-	if err != nil || o.Check {
-		return err
-	}
-	return publishLibrary(o.Output+ext, src)
+	return nil
 }
 
 func publishLibrary(dest, src string) error {

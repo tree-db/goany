@@ -42,6 +42,7 @@ func TestLibrary(t *testing.T) {
 		{[]string{"-exports", "F"}, "-exports and -bindings require -library"},
 		{[]string{"-bindings", "bindings.json"}, "-exports and -bindings require -library"},
 		{[]string{"-library-bytes"}, "-library-bytes requires -library"},
+		{[]string{"-library-records"}, "-library-records requires -library"},
 	} {
 		out, err := exec.Command(tool, tc.args...).CombinedOutput()
 		if err == nil || strings.TrimSpace(string(out)) != tc.want {
@@ -92,6 +93,8 @@ func Append(dst, key []byte) []byte { return append(dst, Prefix(key)...) }
 	write(t, "selected.rs", "prior output")
 	generate(t, "rust", "Append,Missing", "invalid", "-library-bytes")
 	generate(t, "cpp", "Append,Prefix", "Rust backend", "-library-bytes", "-check-sema")
+	generate(t, "cpp", "Append,Prefix", "Rust backend", "-library-records", "-check-sema")
+	generate(t, "rust", "Append,Prefix", "without byte mode", "-library-records", "-library-bytes", "-check-sema")
 	generate(t, "rust", "Append,Missing", "invalid", "-library-bytes", "-check-sema")
 	if contents, err := os.ReadFile(stem + ".rs"); err != nil || string(contents) != "prior output" {
 		t.Fatalf("byte selection changed existing output: %q, %v", contents, err)

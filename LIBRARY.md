@@ -184,3 +184,84 @@ GOANY_BYTE_CODEC_DIR="$codec_dir/internal/mvcckey" go test ./compiler/library \
 
 The benchmark measures typed package loading and the additional byte
 selection pass separately on the same source.
+
+## Generate a Rust record library
+
+Use `-library-records` with `-library -backend rust`, or set
+`Options.Records`. Select a function by its Go name and a declared method
+as `Record.Method`. A method selected through a type alias is emitted on
+the original Rust record. Add `-check-sema` to validate the same selection
+and lowering without writing an artifact. An invalid selection preserves
+any previous output.
+
+Run the following in a fresh directory. Set `TREEDB_REPO` to a TreeDB
+checkout containing the pinned commit.
+
+```sh
+git -C "$TREEDB_REPO" archive b31ad87feee15486df440552b6cf60a43eb956c3 | tar -x
+exports=IsValueLogFileID,ValueLogFileID,ValueLogSegmentID
+exports=$exports,ValuePtrRecordLength,ValuePtrRecordLengthHintMatches
+exports=$exports,ValuePtrIsCompressed,ValuePtrIsGrouped,ValuePtrSubIndex
+exports=$exports,ValuePtrMarkCompressed,ValuePtrMarkGrouped
+exports=$exports,PageChildRef,LeafLogChildRef,ChildRef.IsPage,ChildRef.IsLeafLog
+exports=$exports,EncodeLogRecordRef,DecodeLogRecordRef,LogRecordRef.ValueLogFileID
+exports=$exports,LogRecordRef.RecordLength,LogRecordRef.IsGrouped,LogRecordRef.ValuePtr
+exports=$exports,LeafLogPtrFromValuePtr,ValuePtr.Encode,DecodeValuePtr
+exports=$exports,EncodePackedValuePtr,DecodePackedValuePtr,PageHeader.Encode,DecodeHeader
+goany -library -library-records -backend rust -source ./engine/page \
+  -exports "$exports" -output gen/page
+rustc --edition=2021 --crate-type lib -D warnings gen/page.rs -o libpage.rlib
+```
+
+The generated Rust API preserves record field names and declaration order.
+Records implement `Clone`, `Copy`, `Debug`, `Default`, `PartialEq` and `Eq`.
+Go named integer types and aliases become Rust type aliases. An unnamed
+`(Record, error)` result becomes `Result<Record, String>` when every error
+path returns a zero record and a supported `fmt.Errorf` message. Keep
+the Go source loader's build configuration and Rust target at the same
+word size when translating machine-sized integers or constants.
+
+The supported operations include nested numeric records, read-only pointer
+receivers, value receivers, direct calls with value arguments, fixed-width
+integer conversions, wrapping addition, subtraction and multiplication,
+constant shifts, bit masks, conditions, byte indexing and little-endian
+loads and stores. Byte parameters are borrowed as `&[u8]` or `&mut [u8]`
+according to their uses. A write needs a distinct, exclusive destination.
+On the Go side, pass the equivalent visible slice with
+`s[:len(s):len(s)]` when evaluating a reference call. The generated
+code uses the Rust slice length as its bounds and accepts unaligned
+buffers. A read-only Rust receiver reference corresponds to a non-nil Go
+receiver.
+
+A Go bounds failure becomes a `Trap::Bounds` panic payload. An explicit Go
+`panic` with a supported string becomes `Trap::Panic(message)`.
+Clients using Rust unwinding can classify these with `catch_unwind` and
+`downcast_ref::<Trap>()`. The packed offset overflow stays distinct from a
+short buffer and retains the order of the checks in Go.
+
+The Go package must type-check before selection. For each reachable
+function, the generator validates references and callees from the typed
+Go AST. A selected path cannot access package state established by Go
+initialization. It can fold constants and use the modeled standard
+library operations. The module therefore has no Go package startup.
+This API covers the selected calls and their buffer effects. Import-time
+behavior and the behavior of other Go code in the process are outside
+the source API.
+
+The one admitted unsafe Go pattern is an endian-probed copy of unsigned
+fields with an equivalent portable branch. The generator checks that the
+probe reads an initialized local integer and that the package only uses
+its private flag as a predicate. It validates the preceding byte bounds
+check, the copy direction and extent, the Go field offsets and total size
+across compiler targets, and the little-endian operation for each field.
+It emits the portable operations after those checks. A change to the
+layout or to either branch that breaks the proof fails generation.
+Rust record layout is independent of the Go memory layout. Operations
+such as mmap casts, pointer escape, pointer mutation, slice ownership
+transfer and unmodeled external calls fail selection.
+
+Run the focused compiler and Rust-client regression from the Goany root.
+
+```sh
+GOANY_NATIVE_REQUIRE_TOOLS=1 go test ./compiler/library -run TestRecord -count=1
+```

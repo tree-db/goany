@@ -43,11 +43,12 @@ func main() {
 	flag.BoolVar(&checkSema, "check-sema", false, "Check syntax and semantics only, no transpilation")
 	libMode := flag.Bool("library", false, "Generate a standalone native library")
 	libraryBytes := flag.Bool("library-bytes", false, "Select the Rust byte-library subset")
-	exports := flag.String("exports", "", "Comma-separated exported Go functions")
+	libraryRecords := flag.Bool("library-records", false, "Select the Rust record-library subset")
+	exports := flag.String("exports", "", "Comma-separated exported Go functions or record methods")
 	bindings := flag.String("bindings", "", "JSON native bindings for library mode")
 	flag.Parse()
 	if *libMode {
-		err := library.Generate(library.Options{Dir: sourceDir, Exports: *exports, Backend: backend, Output: output, Check: checkSema, Bytes: *libraryBytes, Bindings: *bindings})
+		err := library.Generate(library.Options{Dir: sourceDir, Exports: *exports, Backend: backend, Output: output, Check: checkSema, Bytes: *libraryBytes, Records: *libraryRecords, Bindings: *bindings})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -56,6 +57,10 @@ func main() {
 	}
 	if *libraryBytes {
 		fmt.Fprintln(os.Stderr, "-library-bytes requires -library")
+		os.Exit(1)
+	}
+	if *libraryRecords {
+		fmt.Fprintln(os.Stderr, "-library-records requires -library")
 		os.Exit(1)
 	}
 	if *exports != "" || *bindings != "" {
