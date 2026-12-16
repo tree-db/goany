@@ -71,16 +71,41 @@ fn main() {
    }
  }
 }`
-			if err := os.WriteFile(filepath.Join(dir, "main.rs"), []byte(client), 0600); err != nil {
+			runByteClient(t, dir, client)
+		})
+	}
+}
+
+func runByteClient(t *testing.T, dir, client string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "main.rs"), []byte(client), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"rustc", "--edition=2021", "main.rs", "-o", "client.exe"}, {filepath.Join(dir, "client.exe")}} {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+	}
+}
+
+func TestByteExpressionTypes(t *testing.T) {
+	if _, err := exec.LookPath("rustc"); err != nil && os.Getenv("GOANY_NATIVE_REQUIRE_TOOLS") != "1" {
+		t.Skip(err)
+	}
+	for _, tc := range []struct{ name, source, check string }{
+		{"complement", `func F(i int) int { return int(^[2]byte{1}[i]) }`, `assert_eq!(F(0),254); assert_eq!(F(1),255);`},
+		{"wrap", `func F(i int) int { return int([1]byte{255}[i]+[1]byte{2}[i]) }`, `assert_eq!(F(0),1);`},
+		{"nil", `func F(src []byte) []byte { var dst []byte; copy(dst,src); return dst }`, `assert_eq!(F(Some(&[42])),None); assert_eq!(F(None),None);`},
+		{"choice", `func F(src []byte) []byte { var dst []byte; copy(dst,src); if len(src)>0{return src};return dst[:0] }`, `assert_eq!(F(Some(&[42])),Some(&[42][..]));assert_eq!(F(Some(&[])),None);`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := byteSource(t, tc.source)
+			if err := Generate(Options{Dir: dir, Exports: "F", Bytes: true, Backend: "rust", Output: filepath.Join(dir, "selected")}); err != nil {
 				t.Fatal(err)
 			}
-			for _, args := range [][]string{{"rustc", "--edition=2021", "main.rs", "-o", "client.exe"}, {filepath.Join(dir, "client.exe")}} {
-				cmd := exec.Command(args[0], args[1:]...)
-				cmd.Dir = dir
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("%v: %v\n%s", args, err, out)
-				}
-			}
+			runByteClient(t, dir, "mod selected; use selected::F; fn main(){"+tc.check+"}")
 		})
 	}
 }

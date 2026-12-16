@@ -44,7 +44,7 @@ func emitRustBytes(p *bytePlan) (string, error) {
 	for _, v := range globals {
 		g := p.Globals[v]
 		if g.Message == nil {
-			e.line("const %s: [u8; %d] = %s;", e.id(v), len(g.Bytes), byteLiteral(g.Bytes))
+			e.line("const %s: [u8; %d] = %s;", e.id(v), len(g.Bytes), byteLiteral(g.Bytes, false))
 		}
 	}
 	for _, f := range p.Order {
@@ -64,10 +64,18 @@ func (e *rustBytes) reject(n ast.Node, why string) string {
 	return ""
 }
 
-func byteLiteral(data []byte) string {
+func byteLiteral(data []byte, inline bool) string {
+	// A global declaration supplies the element type. Inline literals must
+	// constrain inference before indexing, especially for ^ and wrapping_add.
+	if inline && len(data) == 0 {
+		return "[0u8;0]"
+	}
 	a := make([]string, len(data))
 	for i, v := range data {
 		a[i] = fmt.Sprint(v)
+		if inline && i == 0 {
+			a[i] += "u8"
+		}
 	}
 	return "[" + strings.Join(a, ",") + "]"
 }
@@ -462,6 +470,12 @@ func (e *rustBytes) result(x ast.Expr, own bool) string {
 			return fmt.Sprintf("{ let n=(%s) as usize; let mut out=%s; assert!(n<=out.as_ref().map_or(0, Vec::len)); if let Some(v)=&mut out { v.truncate(n); } out }", e.expr(s.High), e.expr(s.X))
 		}
 	} else if e.isOwned(x) {
+		v, _ := e.info.ObjectOf(ast.Unparen(x).(*ast.Ident)).(*types.Var)
+		// There is nothing to borrow from a permanently nil destination.
+		// Preserve the surrounding slice expression and its bounds checks.
+		if e.fn.NilOnly[v] {
+			return "None::<&[u8]>"
+		}
 		return e.expr(x) + ".as_deref()"
 	}
 	return e.expr(x)
@@ -519,7 +533,7 @@ func (e *rustBytes) expr(x ast.Expr) string {
 		return fmt.Sprintf("{let slice=%s; let buf=slice.unwrap_or_default(); let part=&buf[%s..%s]; slice.map(|_| part)}", e.result(x.X, false), low, high)
 	case *ast.CompositeLit:
 		n, b, _ := e.arrayLiteral(x)
-		return byteLiteral(append(b, make([]byte, n-len(b))...))
+		return byteLiteral(append(b, make([]byte, n-len(b))...), true)
 	case *ast.CallExpr:
 		return e.call(x)
 	}
