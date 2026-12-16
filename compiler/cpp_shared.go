@@ -47,6 +47,10 @@ func getCppTypeName(t types.Type) string {
 		switch basic.Kind() {
 		case types.Int:
 			return "int"
+		case types.Uint:
+			return "std::uint32_t" // Match the existing 32-bit Goany int/uint model.
+		case types.Uintptr:
+			return "std::uintptr_t"
 		case types.String:
 			return "std::string"
 		case types.Bool:

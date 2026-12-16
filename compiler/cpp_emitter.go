@@ -732,6 +732,15 @@ func (e *CppEmitter) PreVisitIdent(node *ast.Ident, indent int) {
 		e.fs.AddLeaf("{}", TagLiteral, nil)
 		return
 	}
+	// Windows does not provide the nonstandard uint alias. Use the
+	// same spelling in declarations, conversions and generated casts,
+	// without rewriting local identifiers shadowing the predeclared type.
+	if (name == "uint" || name == "uintptr") && e.pkg != nil && e.pkg.TypesInfo != nil {
+		if obj := e.pkg.TypesInfo.Uses[node]; obj == types.Universe.Lookup(name) {
+			e.fs.AddLeaf(getCppTypeName(obj.Type()), TagType, nil)
+			return
+		}
+	}
 	// Map Go types to C++ types
 	if n, ok := cppTypesMap[name]; ok {
 		e.fs.AddLeaf(n, TagType, nil)
@@ -838,7 +847,9 @@ func (e *CppEmitter) PostVisitBinaryExpr(node *ast.BinaryExpr, indent int) {
 				switch b.Kind() {
 				case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64:
 					leftNode = e.bitClearOperand(node.X, leftNode)
-					rightNode = e.bitClearOperand(node.Y, rightNode)
+					if count, ok := exactShiftCount(e.pkg, node.Y); ok {
+						rightNode = Leaf(Identifier, count+"ULL")
+					}
 					// Restore narrow Go counts after C++ integer promotion.
 					if typ := e.getExprGoType(node.Y); typ != nil && e.pkg.TypesInfo.Types[node.Y].Value == nil {
 						if count, ok := typ.Underlying().(*types.Basic); ok {
@@ -2699,6 +2710,10 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		if nativeCompoundMapTarget(node.Lhs[0], e.getExprGoType) {
 			unsupportedNativeOperator(e.pkg, node.TokPos, "C++ &^= map targets are unsupported")
 		}
+		// A short declaration using auto can retain a promoted int. Narrow
+		// the result back to the Go width even for such a destination.
+		width := getCppTypeName(e.getExprGoType(node.Lhs[0]).Underlying())
+		update := "goany_target = static_cast<" + width + ">(goany_target & ~static_cast<" + width + ">(goany_mask));"
 		// Keep the vector and index, never a reference to an element across
 		// the RHS. A call there may reallocate the underlying storage.
 		if idx, ok := ast.Unparen(node.Lhs[0]).(*ast.IndexExpr); ok {
@@ -2715,7 +2730,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 			}
 			e.fs.AddTree(IRTree(AssignStatement, KindStmt,
 				Leaf(WhiteSpace, ind),
-				Leaf(Identifier, "([](auto& goany_base, auto goany_index, auto&& goany_rhs) { auto goany_mask = goany_rhs(); auto& goany_target = goany_base.at("+readIndex+"); goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_mask); })("),
+				Leaf(Identifier, "([](auto& goany_base, auto goany_index, auto&& goany_rhs) { auto goany_mask = goany_rhs(); auto& goany_target = goany_base.at("+readIndex+"); "+update+" })("),
 				target.Children[0], Leaf(Comma, ", "), index,
 				Leaf(Identifier, ", [&]() { return "),
 				e.bitClearOperand(node.Rhs[0], tokens[1]),
@@ -2730,7 +2745,7 @@ func (e *CppEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 		// assignment evaluates the RHS before the target.
 		e.fs.AddTree(IRTree(AssignStatement, KindStmt,
 			Leaf(WhiteSpace, ind),
-			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { goany_target &= ~static_cast<std::remove_reference_t<decltype(goany_target)>>(goany_rhs()); })("),
+			Leaf(Identifier, "([&](auto& goany_target, auto&& goany_rhs) { auto goany_mask = goany_rhs(); "+update+" })("),
 			tokens[0],
 			Leaf(Identifier, ", [&]() { return "),
 			e.bitClearOperand(node.Rhs[0], tokens[1]),

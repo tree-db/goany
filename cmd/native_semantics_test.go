@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -222,6 +223,16 @@ const negative = -1 &^ 1
 type item struct{X int}
 func signal(n int) uint32 {fmt.Println(n);return uint32(n)}
 func main() {
+    x := uint8(255)
+    y := x + 1
+    y &^= 1
+    fmt.Println(int(y))
+    var word uint = 7
+    word &^= 1
+    words := []uint{7}
+    words[0] &^= 2
+    fmt.Println(word)
+    fmt.Println(words[0])
     small := uint8(1)
     fmt.Println(small << 1)
     fmt.Println(uint8(255) &^ small)
@@ -234,7 +245,13 @@ func main() {
 	}
 }
 `
-	nativeSemanticsDifferential(t, fixture, nil, "cpp")
+	nativeSemanticsDifferential(t, fixture, map[string]func(*testing.T, string){
+		"cpp": func(t *testing.T, code string) {
+			if regexp.MustCompile(`\buint\s+word\b`).MatchString(code) {
+				t.Fatal("generated declaration relies on a nonstandard uint alias")
+			}
+		},
+	}, "cpp")
 }
 
 func TestNativeCppBitClearReallocation(t *testing.T) {
@@ -601,6 +618,14 @@ func main() {
 		fmt.Println(len(k))
 	}
 	fmt.Println(count)
+	removed := make(map[int]int)
+	removed[1] = 11
+	removed[2] = 11
+	wipe := func() { clear(removed) }
+	for _, v := range removed {
+		fmt.Println(v)
+		wipe()
+	}
 	for _, v := range source() {
 		fmt.Println(v)
 	}
@@ -705,6 +730,8 @@ func key(s string) string {
 }
 
 func main() {
+	for i := (0); i < 2; i += 0 { fmt.Println(i); break }
+	for i := (2); i > 0; i -= 0x0 { fmt.Println(i); break }
 	bound := 6
 	for i := 0; i < (bound); i++ { fmt.Println(i); bound = 1 }
 	n := 5
@@ -1011,6 +1038,54 @@ func main() {
 	nativeSemanticsDifferential(t, fixture, nil, "js")
 }
 
+func TestNativeIntegralShiftCounts(t *testing.T) {
+	const fixture = `package main
+import "fmt"
+func main() {
+ var x uint32 = 3
+ var n uint8 = 1
+ const count = 2.0
+ fmt.Println(x << 2.0)
+ fmt.Println(x >> (count / 2))
+ fmt.Println(x << (-n))
+ fmt.Println(x >> (-n + 2))
+}
+`
+	nativeSemanticsDifferential(t, fixture, nil, "cpp", "rust", "rust-refs")
+}
+
+func TestNativeRustLargeMutableClosure(t *testing.T) {
+	fixture := "package main\nimport \"fmt\"\nfunc main(){ x:=0; f:=func(){\n" +
+		strings.Repeat("x++\n", 600) + "}; f();fmt.Println(x);f();fmt.Println(x) }\n"
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
+func TestNativeRustRepeatedCaptureReads(t *testing.T) {
+	fixture := "package main\nimport \"fmt\"\nfunc main(){ x:=0; sum:=0; f:=func(){x++}\n" +
+		strings.Repeat("f();sum+=x\n", 1000) + "fmt.Println(sum) }\n"
+	nativeSemanticsDifferential(t, fixture, nil, "rust", "rust-refs")
+}
+
+func TestNativeRustClosureExpansion(t *testing.T) {
+	var src strings.Builder
+	src.WriteString(`package main
+import "fmt"
+func main() {
+ f0 := func() int { return 123457 }
+`)
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&src, "f%d := func() int { return f%d() + f%d() }\n", i, i-1, i-1)
+	}
+	src.WriteString("fmt.Println(f12())\n}\n")
+	nativeSemanticsDifferential(t, src.String(), map[string]func(*testing.T, string){
+		"rust": func(t *testing.T, code string) {
+			if n := strings.Count(code, "123457"); n > 128 {
+				t.Fatalf("closure chain expanded the leaf %d times", n)
+			}
+		},
+	}, "rust", "rust-refs")
+}
+
 func TestNativeWrappedShiftCount(t *testing.T) {
 	const fixture = `package main
 import "fmt"
@@ -1021,8 +1096,10 @@ func main() {
 	fmt.Println(x >> (n+1))
 	fmt.Println(x &^ (1 << (n+1)))
 	fmt.Println(x << (neg+neg))
+	fmt.Println(x << (n*n))
+	fmt.Println(x >> (uint8(0)-n))
 `
-	nativeSemanticsDifferential(t, fixture+"}\n", nil, "cpp", "js")
+	nativeSemanticsDifferential(t, fixture+"}\n", nil, "cpp", "js", "rust", "rust-refs")
 	nativeSemanticsDifferential(t, fixture+`
 	x >>= n+1
 	fmt.Println(x)
@@ -1078,10 +1155,18 @@ func TestNativeRustMapCallReferences(t *testing.T) {
 import "fmt"
 func key(a []int) int { return a[0] }
 func value(a []int) int { return a[1] }
+type State struct { Maps []map[int]int; Count int }
+func size(m map[int]int) int { return len(m) }
 func main() {
 	a := []int{2, 42}
 	m := make(map[int]int)
 	m[key(a)] = value(a)
+	s := make([]map[int]int, 1)
+	s[0] = m
+	for range s[0] { fmt.Println(size(s[0])) }
+	state := State{Maps:s, Count:0}
+	for range state.Maps[0] { state.Count++ }
+	fmt.Println(state.Count)
 	fmt.Println(m[key(a)])
 	v, ok := m[key(a)]
 	fmt.Println(v)
@@ -1117,8 +1202,13 @@ func main(){ f:=func() int{return 7}; g:=f; fmt.Println(g()) }
 
 func TestNativeRustRejectsRebinding(t *testing.T) {
 	for _, tc := range []struct{ body, reason string }{
+		{"x:=0; f:=func(){" + strings.Repeat("x++;", 300) + "};" + strings.Repeat("f();", 1000) + "println(x)", "Rust captured closure expansion exceeds 1 MiB"},
 		{"m:=map[int]int{1:10,2:20}; sum:=0; for _,v:=range m { sum+=v; m=make(map[int]int) }; println(sum)", "collection mutation during iteration"},
 		{"type T struct{ M map[int]int }; s:=T{M:make(map[int]int)}; for _,v:=range s.M { println(v); s.M=make(map[int]int) }", "Rust cannot rebind a ranged map"},
+		{"type T struct{ Maps []map[int]int }; s:=T{Maps:make([]map[int]int,1)}; for range s.Maps[0]{s.Maps=make([]map[int]int,1)}", "Rust cannot mutate a collection during an indexed map range"},
+		{"type T struct{ M map[int]int; N int }; s:=make([]T,1); for range s[0].M{s[0].N++}", "Rust cannot mutate a collection during an indexed map range"},
+		{"m:=make(map[int]map[int]int); for _,v:=range m[0]{println(v);m[0][1]=5}", "Rust cannot mutate a collection during an indexed map range"},
+		{"m:=make(map[int]int); reset:=func(){m=make(map[int]int)}; again:=func(){ reset() }; for _,v:=range m{println(v);again()}", "Rust cannot rebind a ranged map"},
 		{"f:=func()int{return 1}; f=func()int{return 2}; println(f())", "Rust cannot reassign a local closure"},
 	} {
 		cli, source, out := nativeSemanticsCLI(t, "package main\nfunc main(){"+tc.body+"}\n")
@@ -1127,5 +1217,20 @@ func TestNativeRustRejectsRebinding(t *testing.T) {
 		if err == nil || !strings.Contains(string(got), tc.reason) {
 			t.Fatalf("expected %s, got %v\n%s", tc.reason, err, got)
 		}
+	}
+}
+
+func TestNativeRustRejectsMapArgument(t *testing.T) {
+	const fixture = `package main
+func change(m map[int]int) { delete(m, 1) }
+func main() {
+	s := make([]map[int]int, 1)
+	for range s[0] { change(s[0]) }
+}
+`
+	cli, source, out := nativeSemanticsCLI(t, fixture)
+	got, err := exec.Command(cli, "--source="+source, "--output="+out, "--backend=rust").CombinedOutput()
+	if err == nil || !strings.Contains(string(got), "potentially mutating call") {
+		t.Fatalf("expected indexed map call diagnostic, got %v\n%s", err, got)
 	}
 }

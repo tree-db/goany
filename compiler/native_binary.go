@@ -72,6 +72,20 @@ func exactInteger(pkg *packages.Package, expr ast.Expr) (string, bool) {
 	return "", false
 }
 
+// Go accepts integral untyped floating-point constants in shift counts.
+// Keep this conversion local to shifts so ordinary floating expressions
+// keep their type.
+func exactShiftCount(pkg *packages.Package, expr ast.Expr) (string, bool) {
+	if pkg != nil && pkg.TypesInfo != nil {
+		if v := pkg.TypesInfo.Types[expr].Value; v != nil {
+			if count := constant.ToInt(v); count.Kind() == constant.Int {
+				return count.ExactString(), true
+			}
+		}
+	}
+	return "", false
+}
+
 // Field selection from a local has stable storage. An indexed element or
 // temporary may expire if a later argument reallocates its container.
 func nativeStableTarget(expr ast.Expr) bool {

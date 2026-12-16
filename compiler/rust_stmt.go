@@ -208,7 +208,7 @@ func (e *RustEmitter) PostVisitAssignStmt(node *ast.AssignStmt, indent int) {
 	if tokStr == ":=" && len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 		if funcLit, isFuncLit := node.Rhs[0].(*ast.FuncLit); isFuncLit {
 			hasParams := funcLit.Type.Params != nil && funcLit.Type.Params.NumFields() > 0
-			if ident, ok := node.Lhs[0].(*ast.Ident); ok && !hasParams && e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Defs[ident] != nil && e.canInlineLocalClosure(ident, funcLit) {
+			if ident, ok := node.Lhs[0].(*ast.Ident); ok && !hasParams && e.pkg != nil && e.pkg.TypesInfo != nil && e.pkg.TypesInfo.Defs[ident] != nil && e.canInlineLocalClosure(ident, funcLit, len(rhsStr)) {
 				if e.localClosureBodies == nil {
 					e.localClosureBodies = make(map[types.Object]string)
 				}
@@ -1531,12 +1531,18 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 		if !ok || rhsLit.Kind != token.INT {
 			return IRNode{}
 		}
+		// Rust step_by(0) panics before the body can break. Normalize
+		// the Go literal first so octal and hexadecimal steps work too.
+		step, ok := exactInteger(e.pkg, rhsLit)
+		if !ok || step == "0" {
+			return IRNode{}
+		}
 		if assignPost.Tok == token.ADD_ASSIGN {
 			isIncrement = true
-			stepVal = rhsLit.Value
+			stepVal = step
 		} else if assignPost.Tok == token.SUB_ASSIGN {
 			isDecrement = true
-			stepVal = rhsLit.Value
+			stepVal = step
 		} else {
 			return IRNode{}
 		}
@@ -1605,6 +1611,249 @@ func (e *RustEmitter) tryEmitForRange(node *ast.ForStmt, ind string, bodyNode IR
 
 func (e *RustEmitter) PreVisitRangeStmt(node *ast.RangeStmt, indent int) {
 	e.indent = indent
+}
+
+// A map selected through an index is cloned by the current runtime.
+// Writes through the same collection may change an entry still to be read.
+// Keep the path up to the first index or slice. In s.Maps[i] the
+// collection is s.Maps, so updating s.Count is independent.
+func rustMapOwner(x ast.Expr) (owner ast.Expr, indexed bool) {
+	owner = x
+	for x != nil {
+		switch part := ast.Unparen(x).(type) {
+		case *ast.IndexExpr:
+			indexed = true
+			owner, x = part.X, part.X
+		case *ast.SliceExpr:
+			owner, x = part.X, part.X
+		case *ast.SelectorExpr:
+			x = part.X
+		default:
+			return owner, indexed
+		}
+	}
+	return owner, indexed
+}
+
+// Rebinding a parent also replaces its collection. Check ancestors
+// in both directions, without treating sibling fields as aliases.
+func rustPathContains(info *types.Info, parent, child ast.Expr) bool {
+	for child != nil {
+		if rustSameBinding(info, parent, child) {
+			return true
+		}
+		field, ok := ast.Unparen(child).(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		child = field.X
+	}
+	return false
+}
+
+// Find local function values in the enclosing function. Follow calls by
+// object identity, including aliases and mutually recursive assignments.
+func (e *RustEmitter) rangeClosures(at token.Pos) map[types.Object][]ast.Expr {
+	bindings := map[types.Object][]ast.Expr{}
+	add := func(lhs, rhs ast.Expr) {
+		id, ok := ast.Unparen(lhs).(*ast.Ident)
+		if !ok {
+			return
+		}
+		obj := e.pkg.TypesInfo.ObjectOf(id)
+		if obj == nil {
+			return
+		}
+		if _, ok := obj.Type().Underlying().(*types.Signature); ok {
+			bindings[obj] = append(bindings[obj], ast.Unparen(rhs))
+		}
+	}
+	for _, f := range e.pkg.Syntax {
+		if f.Pos() > at || f.End() < at {
+			continue
+		}
+		for _, d := range f.Decls {
+			if d.Pos() > at || d.End() < at {
+				continue
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if len(x.Lhs) == len(x.Rhs) {
+						for i, id := range x.Lhs {
+							add(id, x.Rhs[i])
+						}
+					}
+				case *ast.ValueSpec:
+					if len(x.Names) == len(x.Values) {
+						for i, id := range x.Names {
+							add(id, x.Values[i])
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	return bindings
+}
+
+// A helper that only queries a parameter's length or capacity cannot
+// mutate or leak it. Check the actual parameter object, since reference
+// optimization does not cover maps and may be disabled.
+func (e *RustEmitter) rustSizeOnlyArg(call *ast.CallExpr, index int) bool {
+	info := e.pkg.TypesInfo
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	fn, ok := info.Uses[id].(*types.Func)
+	if !ok || fn.Pkg() != e.pkg.Types {
+		return false
+	}
+	sig := fn.Type().(*types.Signature)
+	if sig.Variadic() || index >= sig.Params().Len() {
+		return false
+	}
+	param := sig.Params().At(index)
+	for _, file := range e.pkg.Syntax {
+		if fn.Pos() < file.Pos() || fn.Pos() > file.End() {
+			continue
+		}
+		for _, decl := range file.Decls {
+			d, ok := decl.(*ast.FuncDecl)
+			if !ok || info.Defs[d.Name] != fn || d.Body == nil {
+				continue
+			}
+			return rustUsesOnlySize(info, d.Body, param)
+		}
+	}
+	return false
+}
+
+func rustUsesOnlySize(info *types.Info, body *ast.BlockStmt, param *types.Var) bool {
+	safe := true
+	ast.Inspect(body, func(n ast.Node) bool {
+		if !safe {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok && info.Uses[id] == param {
+			safe = false
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return true
+		}
+		f, _ := ast.Unparen(call.Fun).(*ast.Ident)
+		b, ok := info.Uses[f].(*types.Builtin)
+		if !ok || (b.Name() != "len" && b.Name() != "cap") {
+			return true
+		}
+		// Skip only a direct size query. An arbitrary expression
+		// inside len or cap may itself mutate the collection.
+		arg, _ := ast.Unparen(call.Args[0]).(*ast.Ident)
+		return info.Uses[arg] != param
+	})
+	return safe
+}
+
+func (e *RustEmitter) checkMapRange(node *ast.RangeStmt) bool {
+	// Go skips entries removed before their turn. A body that can
+	// clear/delete needs a presence check even for a key-only range.
+	// Ordinary reads still perform just the value lookup.
+	mayRemove := false
+	// The map runtime models writes as replacement, so a later
+	// rebind cannot recover the original map's identity.
+	root, indexed := rustMapOwner(node.X)
+	sharesOwner := func(lhs ast.Expr) bool {
+		if !indexed {
+			return false
+		}
+		owner, _ := rustMapOwner(lhs)
+		info := e.pkg.TypesInfo
+		return rustPathContains(info, root, owner) || rustPathContains(info, owner, root)
+	}
+	checkIndexed := func(lhs ast.Expr) {
+		if sharesOwner(lhs) {
+			unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot mutate a collection during an indexed map range")
+		}
+	}
+	checkWrite := func(lhs ast.Expr) {
+		checkIndexed(lhs)
+		if rustPathContains(e.pkg.TypesInfo, lhs, node.X) {
+			unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot rebind a ranged map or its owner during iteration")
+		}
+	}
+	var bindings map[types.Object][]ast.Expr
+	var inspect func(ast.Node) bool
+	var invoke func(ast.Expr)
+	invoke = func(expr ast.Expr) {
+		switch x := ast.Unparen(expr).(type) {
+		case *ast.FuncLit:
+			ast.Inspect(x.Body, inspect)
+		case *ast.Ident:
+			obj := e.pkg.TypesInfo.Uses[x]
+			if _, ok := obj.(*types.Var); !ok {
+				return
+			}
+			if bindings == nil {
+				bindings = e.rangeClosures(node.Pos())
+			}
+			defs := bindings[obj]
+			delete(bindings, obj)
+			for _, def := range defs {
+				invoke(def)
+			}
+		}
+	}
+	inspect = func(n ast.Node) bool {
+		switch stmt := n.(type) {
+		case *ast.FuncLit:
+			return false // Calls visit the body separately.
+		case *ast.CallExpr:
+			// A called closure can remove keys even when its body
+			// is outside the range. Only conversions and builtins
+			// other than delete/clear are known not to do so.
+			info := e.pkg.TypesInfo
+			if info.Types[stmt.Fun].IsType() {
+				break
+			}
+			if id, ok := ast.Unparen(stmt.Fun).(*ast.Ident); ok {
+				if b, ok := info.Uses[id].(*types.Builtin); ok && b.Name() != "clear" && b.Name() != "delete" {
+					break
+				}
+			}
+			mayRemove = true
+			invoke(stmt.Fun)
+			for i, arg := range stmt.Args {
+				if ty := info.TypeOf(arg); ty != nil {
+					switch ty.Underlying().(type) {
+					case *types.Map, *types.Slice:
+						if sharesOwner(arg) && !e.rustSizeOnlyArg(stmt, i) {
+							unsupportedNativeOperator(e.pkg, arg.Pos(), "Rust cannot pass an indexed map range owner to a potentially mutating call")
+						}
+					case *types.Signature:
+						invoke(arg)
+					}
+				}
+			}
+		case *ast.IncDecStmt:
+			checkIndexed(stmt.X)
+		case *ast.AssignStmt:
+			for _, lhs := range stmt.Lhs {
+				checkWrite(lhs)
+			}
+		case *ast.RangeStmt:
+			if stmt.Tok == token.ASSIGN {
+				checkWrite(stmt.Key)
+				checkWrite(stmt.Value)
+			}
+		}
+		return true
+	}
+	ast.Inspect(node.Body, inspect)
+	return mayRemove
 }
 
 func (e *RustEmitter) PostVisitRangeStmtKey(node ast.Expr, indent int) {
@@ -1710,42 +1959,7 @@ func (e *RustEmitter) PostVisitRangeStmt(node *ast.RangeStmt, indent int) {
 		_ = keyCast
 		_ = keyIsStr
 		rangeKey := e.mapTemporary(node.Body)
-		// Go skips entries removed before their turn. A body that can
-		// clear/delete needs a presence check even for a key-only range.
-		// Ordinary reads still perform just the value lookup.
-		mayRemove := false
-		// The map runtime models writes as replacement, so a later
-		// rebind cannot recover the original map's identity.
-		checkWrite := func(lhs ast.Expr) {
-			for x := ast.Unparen(node.X); x != nil; {
-				if rustSameBinding(e.pkg.TypesInfo, x, lhs) {
-					unsupportedNativeOperator(e.pkg, lhs.Pos(), "Rust cannot rebind a ranged map or its owner during iteration")
-				}
-				field, ok := x.(*ast.SelectorExpr)
-				if !ok {
-					break
-				}
-				x = ast.Unparen(field.X)
-			}
-		}
-		ast.Inspect(node.Body, func(n ast.Node) bool {
-			switch stmt := n.(type) {
-			case *ast.CallExpr:
-				if id, ok := ast.Unparen(stmt.Fun).(*ast.Ident); ok && (id.Name == "delete" || id.Name == "clear") {
-					mayRemove = true
-				}
-			case *ast.AssignStmt:
-				for _, lhs := range stmt.Lhs {
-					checkWrite(lhs)
-				}
-			case *ast.RangeStmt:
-				if stmt.Tok == token.ASSIGN {
-					checkWrite(stmt.Key)
-					checkWrite(stmt.Value)
-				}
-			}
-			return true
-		})
+		mayRemove := e.checkMapRange(node)
 		castExpr := ""
 		if valType != "Rc<dyn Any>" {
 			castExpr = ".downcast_ref::<" + valType + ">().unwrap().clone()"
@@ -2189,7 +2403,7 @@ func (e *RustEmitter) PreVisitBranchStmt(node *ast.BranchStmt, indent int) {
 
 // Inlining a closure at a use site with a shadowed capture would silently
 // rebind the name. Keep the original declaration whenever bindings differ.
-func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) bool {
+func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit, renderedBytes int) bool {
 	info := e.pkg.TypesInfo
 	captures := map[types.Object]bool{}
 	var collect func(ast.Node) bool
@@ -2256,6 +2470,27 @@ func (e *RustEmitter) canInlineLocalClosure(name *ast.Ident, lit *ast.FuncLit) b
 			if bound != capture {
 				return false
 			}
+		}
+	}
+	// Count bytes after nested substitutions. A closure with no captured
+	// variables can share a binding. A captured closure must keep each
+	// call's borrows local, even with many direct calls. Diagnose excessive
+	// duplication instead of silently extending a borrow across calls.
+	const shareAfter = 4096
+	const maxCapturedExpansion = 1 << 20
+	if len(calls) > 1 && renderedBytes > shareAfter/len(calls) {
+		capturesVar := false
+		for capture := range captures {
+			if _, ok := capture.(*types.Var); ok {
+				capturesVar = true
+				break
+			}
+		}
+		if !capturesVar {
+			return false
+		}
+		if renderedBytes > maxCapturedExpansion/len(calls) {
+			unsupportedNativeOperator(e.pkg, name.Pos(), "Rust captured closure expansion exceeds 1 MiB")
 		}
 	}
 	if e.localClosureCaptures == nil {
