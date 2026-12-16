@@ -18,7 +18,7 @@ import (
 
 type Options struct {
 	Dir, Exports, Backend, Output, Bindings string
-	Check, Bytes                            bool
+	Check, Bytes, Records                   bool
 }
 
 type program struct {
@@ -41,6 +41,16 @@ func Generate(o Options) error {
 	}
 	if !o.Check && (o.Output == "" || filepath.Base(o.Output) == ".") {
 		return fmt.Errorf("library requires -output stem")
+	}
+	if o.Records {
+		if o.Backend != "rust" || o.Bytes || o.Bindings != "" {
+			return fmt.Errorf("-library-records requires the Rust backend without byte mode or native bindings")
+		}
+		src, err := generateRecords(o.Dir, o.Exports)
+		if err != nil || o.Check {
+			return err
+		}
+		return publishLibrary(o.Output+".rs", src)
 	}
 	if o.Bytes {
 		if o.Backend != "rust" || o.Bindings != "" {
