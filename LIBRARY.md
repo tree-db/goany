@@ -95,9 +95,11 @@ reads that could expose that spare capacity. It accepts calls from owned
 buffers into helpers that read only within the current length. The
 destination represents a reusable buffer whose initial capacity can be
 inspected. Capacity after append is unspecified and the checker rejects
-observing it, including through a direct helper call. Borrowed inputs must
-be independent of that destination,
-and the checker rejects overlap inside the selection. Fresh slices may be
+observing it, including through a direct helper call. Borrowed parameters
+retain their borrowed representation throughout the function. Use a local
+for a fresh allocation instead of assigning it to a borrowed parameter.
+Borrowed inputs must be independent of the destination, and the checker
+rejects overlap inside the selection. Fresh slices may be
 returned and passed to other selected functions as their own storage.
 The checker allows temporary views of local arrays for checked operations
 and checks owned reslice bounds before they can expose spare capacity.

@@ -138,6 +138,12 @@ func (c *byteChecker) ownership() error {
 				owned[v] = true
 			}
 		}
+		// The function signature fixes each parameter's representation at
+		// entry. A later fresh assignment must not grant ownership to an
+		// earlier borrowed use, even on a different control-flow path.
+		if i := c.param(v); i >= 0 && i != c.fn.Destination && owned[v] {
+			return c.at(c.fn.Decl, "borrowed parameter %s cannot acquire owned storage", v.Name())
+		}
 	}
 	c.fn.Owned = owned
 	for _, s := range c.stores {

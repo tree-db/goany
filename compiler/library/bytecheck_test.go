@@ -110,6 +110,21 @@ func TestByteCheckContracts(t *testing.T) {
 	}
 }
 
+func TestByteCheckOwnedParameterCanReallocate(t *testing.T) {
+	dir := byteSource(t, `func F(dst []byte) []byte {
+ if len(dst)==0 { dst=make([]byte,1,cap(dst)+1) }
+ return dst
+}`)
+	plan, err := checkByteLibrary(dir, "F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := plan.Order[0]
+	if f.Destination != 0 || !f.Result.Owned || !f.Capacity[0] {
+		t.Fatalf("destination %d, result %+v, capacity %v", f.Destination, f.Result, f.Capacity)
+	}
+}
+
 func TestByteCheckRejects(t *testing.T) {
 	cases := []struct{ name, source, diagnostic string }{
 		{"local array escapes", `func F() []byte { var a [8]byte; return a[:] }`, "cannot escape"},
@@ -136,6 +151,9 @@ func TestByteCheckRejects(t *testing.T) {
 		{"bit width", `func F(x uint) uint { return x+1 }`, "unsupported byte parameter"},
 		{"dynamic shift", `func F(x uint64, n int) uint64 { return x<<n }`, "unsupported byte operator"},
 		{"multi ownership origins", `func F(a,b []byte, flag bool) []byte { if flag {return a};return b }`, "at most one input"},
+		{"retroactive capacity", `func size(s []byte)int{n:=cap(s);s=make([]byte,0);return n};func F(s []byte)int{return size(s[:0])}`, "borrowed parameter"},
+		{"retroactive conditional", `func F(s []byte,b bool)int{if b{s=make([]byte,0,8)};return cap(s)}`, "borrowed parameter"},
+		{"retroactive helper", `func fresh()[]byte{return make([]byte,4)};func F(s []byte)int{s=fresh();return len(s)}`, "borrowed parameter"},
 		{"borrowed capacity", `func F(s []byte) int { return cap(s) }`, "capacity requires owned byte storage"},
 		{"borrow could expose capacity", `func F(s []byte) []byte { return s[:cap(s)] }`, "capacity requires owned byte storage"},
 		{"owned might expose capacity", `func F(s []byte, n int) []byte { s=append(s,1);return s[:n] }`, "slice bound could expose spare capacity"},
